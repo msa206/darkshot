@@ -101,12 +101,6 @@ Things that aren't obvious on a Mac:
   update is the same app. With another certificate, everyone has to turn on the permissions again.
 - The test run on GitHub keeps its screenshots for download. Look at them after changing the UI.
 
-## Not in version 1
-
-Snap to windows, repeat the last area, delayed capture, GIF and video, spotlight, editing after capture, sending to an
-Obsidian note, pinning on top, dragging out, pretty backgrounds, QR codes, automatic blurring, asking Claude, history
-with search, uploads with private links, and a light theme.
-
 ## License
 
 [MIT](LICENSE). Most of the Windows icons are from Lucide, under [their own license](LICENSES.md).
