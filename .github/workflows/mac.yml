@@ -65,7 +65,8 @@ jobs:
         with: { name: "ui-${{ matrix.os }}", path: mac/tests-ui/out }
 
   release:
-    if: inputs.release && !failure() && !cancelled()
+    # Asks for success by name: a test that never got a machine counts as cancelled, not as a failure.
+    if: ${{ !cancelled() && inputs.release && needs.build.result == 'success' && (needs.ui.result == 'success' || !inputs.ui) }}
     needs: [build, ui]
     runs-on: ubuntu-latest
     permissions: { contents: write }
