@@ -1,0 +1,30 @@
+{
+  "permissions": {
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git -* push)",
+      "Bash(git -* push *)",
+      "Bash(gh pr create *)",
+      "Bash(gh repo create *)",
+      "Bash(gh repo edit *)",
+      "Bash(gh release create *)",
+      "Bash(gh release edit *)",
+      "Bash(gh release upload *)",
+      "Bash(gh workflow run *)",
+      "Bash(gh run rerun *)",
+      "PowerShell(git push *)",
+      "PowerShell(git -* push)",
+      "PowerShell(git -* push *)",
+      "PowerShell(gh pr create *)",
+      "PowerShell(gh repo create *)",
+      "PowerShell(gh repo edit *)",
+      "PowerShell(gh release create *)",
+      "PowerShell(gh release edit *)",
+      "PowerShell(gh release upload *)",
+      "PowerShell(gh workflow run *)",
+      "PowerShell(gh run rerun *)",
+      "mcp__t3-code__pull_request_create",
+      "mcp__t3-code__ci_rerun"
+    ]
+  }
+}

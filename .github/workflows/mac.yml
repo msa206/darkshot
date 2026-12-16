@@ -1,0 +1,79 @@
+name: Mac
+# By hand only: Mac minutes are the expensive ones.
+on:
+  workflow_dispatch:
+    inputs:
+      ui:
+        description: Use the app with a simulated mouse and keyboard
+        type: boolean
+        default: true
+      release:
+        description: Publish it as a release
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 20
+    defaults: { run: { working-directory: mac } }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test
+        run: swift test -c release -Xswiftc -enable-testing
+      - name: Get the signing certificate
+        env:
+          CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+          PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+        run: |
+          # Made just for Darkshot and signed by nobody. It's what lets macOS see that an update is the same app.
+          keychain=$RUNNER_TEMP/signing.keychain
+          security create-keychain -p temporary "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p temporary "$keychain"
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k temporary "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | xargs)
+          echo "SIGN_AS=$(security find-identity -p codesigning "$keychain" | awk '/Darkshot/ { print $2; exit }')" >> "$GITHUB_ENV"
+      - name: Build
+        run: |
+          ./build.sh
+          codesign --verify --strict --verbose=2 Darkshot.app
+          codesign --display --requirements - Darkshot.app
+          ditto -c -k --keepParent Darkshot.app Darkshot-mac.zip
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: mac/Darkshot-mac.zip }
+
+  ui:
+    if: inputs.ui
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix: { os: [macos-26, macos-15] }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    defaults: { run: { working-directory: mac } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app, path: mac }
+      - run: ditto -x -k Darkshot-mac.zip .
+      - run: tests-ui/run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "ui-${{ matrix.os }}", path: mac/tests-ui/out }
+
+  release:
+    if: inputs.release && !failure() && !cancelled()
+    needs: [build, ui]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: app }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          version=$(grep -A0 -o 'CFBundleShortVersionString</key><string>[^<]*' mac/Resources/Info.plist | sed 's/.*>//')
+          gh release create "mac-$version" Darkshot-mac.zip --title "Darkshot $version for Mac" --target "$GITHUB_SHA" --notes "For macOS 14 and newer, on Apple silicon and Intel. See the README for how to install it."

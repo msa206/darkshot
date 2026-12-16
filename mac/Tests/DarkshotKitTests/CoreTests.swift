@@ -1,0 +1,181 @@
+import AppKit
+import XCTest
+@testable import DarkshotKit
+
+final class GeometryTests: XCTestCase {
+    private let screen = PxRect(x: 0, y: 0, width: 1000, height: 800)
+
+    func testSpanningIncludesBothPixels() {
+        XCTAssertEqual(PxRect.spanning(PxPoint(x: 20, y: 25), PxPoint(x: 10, y: 20)), PxRect(x: 10, y: 20, width: 11, height: 6))
+    }
+
+    func testMovingAndFlipping() {
+        let area = PxRect(x: 100, y: 100, width: 50, height: 50)
+        XCTAssertEqual(Selection.adjust(area, .inside, dx: -500, dy: 5000, limits: screen), PxRect(x: 0, y: 750, width: 50, height: 50))
+        XCTAssertEqual(Selection.adjust(area, .left, dx: 100, dy: 0, limits: screen), PxRect(x: 150, y: 100, width: 50, height: 50))
+        XCTAssertEqual(Selection.adjust(area, [.right, .bottom], dx: -90, dy: -80, limits: screen), PxRect(x: 60, y: 70, width: 40, height: 30))
+    }
+
+    func testResizingNeverLeavesAnEmptySelection() {
+        var random = SplitMix(state: 1)
+        for _ in 0..<20_000 {
+            let start = PxRect(x: .random(in: 0..<900, using: &random), y: .random(in: 0..<700, using: &random), width: .random(in: 1..<100, using: &random), height: .random(in: 1..<100, using: &random))
+            let result = Selection.adjust(start, Grip(rawValue: .random(in: 1...16, using: &random)), dx: .random(in: -1500...1500, using: &random), dy: .random(in: -1500...1500, using: &random), limits: screen)
+            XCTAssertFalse(result.isEmpty)
+            XCTAssertEqual(result, result.intersection(screen))
+        }
+    }
+
+    func testGrips() {
+        let area = PxRect(x: 100, y: 100, width: 200, height: 100)
+        XCTAssertEqual(Selection.hitTest(area, CGPoint(x: 97, y: 102), reach: 7), [.left, .top])
+        XCTAssertEqual(Selection.hitTest(area, CGPoint(x: 303, y: 150), reach: 7), .right)
+        XCTAssertEqual(Selection.hitTest(area, CGPoint(x: 200, y: 150), reach: 7), .inside)
+        XCTAssertEqual(Selection.hitTest(area, CGPoint(x: 310, y: 150), reach: 7), [])
+        XCTAssertEqual(Selection.hitTest(PxRect(x: 100, y: 100, width: 8, height: 8), CGPoint(x: 104, y: 104), reach: 7), .inside)
+    }
+
+    func testToolbarsStayOnScreenAndApart() {
+        var random = SplitMix(state: 2)
+        let tools = CGSize(width: 42, height: 420), actions = CGSize(width: 290, height: 42)
+        for i in 0..<20_000 {
+            let screen = CGRect(x: 0, y: 0, width: .random(in: 1024...3000, using: &random), height: .random(in: 700...1700, using: &random))
+            let a = CGPoint(x: .random(in: 0...screen.maxX, using: &random), y: .random(in: 0...screen.maxY, using: &random)), b = CGPoint(x: .random(in: 0...screen.maxX, using: &random), y: .random(in: 0...screen.maxY, using: &random))
+            let area = i % 50 == 0 ? screen : CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
+            let placed = StripPlacement.place(area: area, screen: screen, tools: tools, actions: actions, gap: 10)
+            let room = screen.insetBy(dx: -1, dy: -1)
+            XCTAssertTrue(room.contains(placed.tools) && room.contains(placed.actions), "off screen: \(screen) \(area)")
+            XCTAssertFalse(placed.tools.intersects(placed.actions), "overlap: \(screen) \(area)")
+        }
+    }
+
+    func testRuler() {
+        let picture = PixelBuffer(width: 200, height: 100, fill: 0xFFFFFF)
+        for y in 30..<70 { for x in 50..<150 { picture.row(y)[x] = 0x2F6FEB } }
+        picture.row(50)[120] = 0x3070EC // noise that should be ignored
+        XCTAssertEqual(EdgeFinder.measure(picture, at: PxPoint(x: 80, y: 50), tolerance: 24), PxRect(x: 50, y: 30, width: 100, height: 40))
+        XCTAssertEqual(EdgeFinder.measure(picture, at: PxPoint(x: 80, y: 50), tolerance: 0), PxRect(x: 50, y: 30, width: 70, height: 40))
+        XCTAssertEqual(EdgeFinder.describe(PxRect(x: 0, y: 0, width: 300, height: 121), scale: 1), "300 × 121 px")
+        XCTAssertEqual(EdgeFinder.describe(PxRect(x: 0, y: 0, width: 300, height: 121), scale: 2), "300 × 121 px   (150 × 60.5 at 200%)")
+    }
+}
+
+@MainActor
+final class SmallThingsTests: XCTestCase {
+    func testHexColors() {
+        XCTAssertEqual(RGB(hex: " #1a2B3c ")?.hex, "#1A2B3C")
+        XCTAssertEqual(RGB(hex: "abc")?.hex, "#AABBCC")
+        for bad in ["", "#12", "#12345", "red", "#GGGGGG", "+12345"] { XCTAssertNil(RGB(hex: bad), bad) }
+    }
+
+    func testEverySymbolExists() {
+        for name in Tool.allCases.map(\.symbol) + ["arrow.uturn.backward", "arrow.uturn.forward", "chevron.down.2", "text.viewfinder", "link", "square.and.arrow.down", "doc.on.doc", "xmark", "stop.fill", "camera.viewfinder", "eyedropper", "ruler", "folder", "gearshape", "power"] {
+            XCTAssertNotNil(NSImage(systemSymbolName: name, accessibilityDescription: nil), name)
+        }
+    }
+
+    func testHotkeys() throws {
+        let key = Hotkey(keyCode: 6, [.control, .shift, .capsLock], "Z")
+        XCTAssertEqual(key.display, "⌃⇧Z")
+        XCTAssertEqual(try JSONDecoder().decode(Hotkey.self, from: JSONEncoder().encode(key)), key)
+        XCTAssertTrue(key.isAllowed)
+        XCTAssertTrue(Hotkey(keyCode: 96, [], "F5").isAllowed)
+        XCTAssertFalse(Hotkey(keyCode: 3, [.shift], "F").isAllowed)
+        XCTAssertFalse(Hotkey(keyCode: 6, [.option], "Z").isAllowed)
+    }
+
+    func testSettingsAreRemembered() throws {
+        let store = try XCTUnwrap(UserDefaults(suiteName: "darkshot-test"))
+        store.removePersistentDomain(forName: "darkshot-test")
+        let first = Settings(store: store)
+        XCTAssertEqual(first.screenshotKey?.display, "⇧⌘2")
+        XCTAssertTrue(first.saveEverything)
+        first.screenshotKey = nil
+        first.rulerKey = Hotkey(keyCode: 40, [.command, .control], "K")
+        first.ink = RGB(0x0A84FF)
+        first.folder = URL(fileURLWithPath: "/tmp/shots", isDirectory: true)
+        first.saveEverything = false
+        let second = Settings(store: store)
+        XCTAssertNil(second.screenshotKey, "cleared stays cleared")
+        XCTAssertEqual(second.rulerKey?.display, "⌃⌘K")
+        XCTAssertEqual(second.ink, RGB(0x0A84FF))
+        XCTAssertEqual(second.folder.path, "/tmp/shots")
+        XCTAssertFalse(second.saveEverything)
+    }
+
+    func testFilesInTheSameSecondGetDifferentNames() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("darkshot-\(UUID())/made/on demand", isDirectory: true)
+        let files = try (0..<3).map { try Output.save(Data([UInt8($0)]), to: folder, at: Date(timeIntervalSince1970: 1_700_000_000)) }
+        XCTAssertEqual(Set(files).count, 3)
+        XCTAssertEqual(try Data(contentsOf: files[1]), Data([1]))
+        XCTAssertTrue(files[1].lastPathComponent.hasSuffix("_2.png"))
+        XCTAssertEqual(Output.pasteable(files[0]), "\"\(files[0].path)\"")
+    }
+}
+
+@MainActor
+final class PictureTests: XCTestCase {
+    private func noise(_ w: Int, _ h: Int) -> PixelBuffer {
+        var random = SplitMix(state: 7)
+        let p = PixelBuffer(width: w, height: h)
+        for i in p.pixels.indices { p.pixels[i] = UInt32.random(in: 0...0xFFFFFF, using: &random) }
+        return p
+    }
+
+    func testPngKeepsEveryPixelAndTheScale() throws {
+        let picture = noise(173, 91)
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(picture.png(scale: 2) as CFData, nil))
+        let back = PixelBuffer(try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil)))
+        for y in 0..<91 { for x in 0..<173 { XCTAssertEqual(back[x, y], picture[x, y]) } }
+        let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        XCTAssertEqual(try XCTUnwrap(info?[kCGImagePropertyDPIWidth] as? Double), 144, accuracy: 0.1)
+    }
+
+    func testPixelsWithoutAnAnnotationStayExact() {
+        let picture = noise(400, 300), box = BoxAnnotation(start: CGPoint(x: 120, y: 120), color: RGB(0xFF0000), width: 4)
+        box.drag(to: CGPoint(x: 200, y: 180), straight: false)
+        let result = picture.composed(PxRect(x: 50, y: 40, width: 300, height: 200), [box])
+        XCTAssertEqual(result[0, 0], picture[50, 40])
+        XCTAssertEqual(result[110, 110], picture[160, 150], "inside the box is untouched")
+        XCTAssertEqual(result[70, 100], 0xFF0000, "the left edge is drawn, and the right way up")
+        XCTAssertEqual(result[70, 30], picture[120, 70], "nothing above it")
+    }
+
+    func testPixelatingMakesSolidBlocksThatDifferEveryTime() {
+        let text = PixelBuffer(width: 300, height: 60, fill: 0xFFFFFF)
+        text.draw { _ in NSAttributedString(string: "secret-password-123", attributes: [.font: NSFont.systemFont(ofSize: 20)]).draw(at: CGPoint(x: 10, y: 15)) }
+        let area = PxRect(x: 5, y: 10, width: 250, height: 40)
+        let one = PixelateAnnotation.blocks(text, area, block: 14, seed: 1), two = PixelateAnnotation.blocks(text, area, block: 14, seed: 2)
+        XCTAssertFalse(one.pixels.elementsEqual(two.pixels))
+        let annotation = PixelateAnnotation(picture: text, start: CGPoint(x: 5, y: 10), block: 14)
+        annotation.drag(to: CGPoint(x: 254, y: 49), straight: false)
+        let result = text.composed(text.bounds, [annotation])
+        for y in 11..<49 { for x in 7..<253 { XCTAssertEqual(result[x, y], result[(x - 5) / 14 * 14 + 6, (y - 10) / 14 * 14 + 11]) } }
+    }
+
+    func testReadingText() async throws {
+        let lines = ["Order 1042 ships on Monday, December 21", "Total: $38.50 with free returns", "Questions? Write to help@example.com"]
+        for (size, dark) in [(12.0, false), (14.0, true), (28.0, false)] {
+            let picture = PixelBuffer(width: Int(size * 26), height: Int(size * 7), fill: dark ? 0x1E1F24 : 0xFFFFFF)
+            picture.draw { _ in
+                for (i, line) in lines.enumerated() {
+                    NSAttributedString(string: line, attributes: [.font: NSFont.systemFont(ofSize: size), .foregroundColor: dark ? NSColor.white : .black]).draw(at: CGPoint(x: 6, y: 5 + Double(i) * size * 1.9))
+                }
+            }
+            let text = try await TextReader.read(picture)
+            XCTAssertEqual(text, lines.joined(separator: "\n"), "size \(size)")
+        }
+        let empty = try await TextReader.read(PixelBuffer(width: 300, height: 200, fill: 0xFFFFFF))
+        XCTAssertEqual(empty, "")
+    }
+
+    func testTablesAreReadInRows() async throws {
+        let table = [["Item", "Color", "Price"], ["Keychain", "Black", "$6.00"], ["Cake topper", "Gold", "$12.50"], ["Bookmark", "Blue", "$4.25"]]
+        let picture = PixelBuffer(width: 560, height: 170, fill: 0xFFFFFF)
+        picture.draw { _ in
+            for (r, row) in table.enumerated() { for (c, cell) in row.enumerated() { NSAttributedString(string: cell, attributes: [.font: NSFont.systemFont(ofSize: 15)]).draw(at: CGPoint(x: 20 + c * 190, y: 14 + r * 36)) } }
+        }
+        let text = try await TextReader.read(picture)
+        XCTAssertEqual(text, table.map { $0.joined(separator: "\t") }.joined(separator: "\n"))
+    }
+}

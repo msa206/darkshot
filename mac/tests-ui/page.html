@@ -1,0 +1,20 @@
+<!doctype html><meta charset="utf-8"><title>Scroll test</title>
+<style>
+ body{margin:0;font:16px/1.5 "Segoe UI",sans-serif;color:#202226;background:#fff}
+ header{position:sticky;top:0;background:#14213d;color:#fff;padding:16px 24px;font-weight:600;box-shadow:0 2px 6px #0004}
+ footer{position:fixed;bottom:0;left:0;right:0;background:#f3f4f6;border-top:1px solid #ccc;padding:10px 24px}
+ .chat{position:fixed;right:24px;bottom:64px;width:56px;height:56px;border-radius:50%;background:#1f9d55;color:#fff;display:grid;place-items:center;font-size:26px}
+ main{max-width:640px;margin:0 auto;padding:24px 24px 80px}
+ .photo{height:220px;border-radius:10px;margin:16px 0}
+ p:hover,tr:hover{background:#e8f0fe}
+ td{border-bottom:1px solid #ddd;padding:8px 16px}
+</style>
+<header>Scroll test page</header><main id="m"></main><footer>We use cookies. Accept or decline.</footer><div class="chat">?</div>
+<script>
+ const w="the quick brown fox jumps over a lazy dog while seventeen printers hum in the workshop and someone measures keychains twice before cutting filament".split(" ");
+ let s=7; const r=n=>{s=(s*1103515245+12345)%2147483648;return s%n}; let h="";
+ for(let i=1;i<=60;i++){ h+=`<p><b>Line ${i}.</b> `+Array.from({length:22},()=>w[r(w.length)]).join(" ")+".</p>";
+  if(i%12==0)h+=`<div class="photo" style="background:linear-gradient(${r(180)}deg,hsl(${r(360)} 70% 60%),hsl(${r(360)} 60% 40%))"></div>`;
+  if(i==30)h+="<table>"+Array.from({length:30},(_,k)=>`<tr><td>Order ${1000+k}</td><td>Shipped</td><td>PLA, black</td></tr>`).join("")+"</table>"; }
+ m.innerHTML=h+"<h2>The very end</h2>";
+</script>

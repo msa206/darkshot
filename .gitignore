@@ -1,0 +1,38 @@
+# Windows
+bin/
+obj/
+artifacts/
+TestResults/
+.vs/
+*.user
+
+# Mac
+.build/
+.swiftpm/
+*.app
+mac/tests-ui/out/
+*.zip
+.DS_Store
+
+# Never public: keys, certificates, passwords and private notes
+*.p12
+*.pfx
+*.pem
+*.key
+*.cer
+*.crt
+*.keychain*
+.env*
+CLAUDE.local.md
+.claude/*
+!.claude/settings.json
+
+# Pictures can show private things. To add one on purpose, look at it first, then use git add -f
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.bmp
+*.mp4
+*.log

@@ -1,0 +1,259 @@
+using System.Globalization;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+
+namespace Darkshot;
+
+/// <summary>
+/// One thing drawn on a screenshot. Coordinates are picture pixels, and the screen preview and the
+/// saved file both go through <see cref="Draw"/>, so what you see is what you get.
+/// </summary>
+public abstract class Annotation
+{
+    public abstract void Draw(DrawingContext dc);
+
+    /// <summary>The mouse moved while drawing. <paramref name="straight"/> is Shift: snap to a tidy angle or a square.</summary>
+    public virtual void DragTo(Point p, bool straight) { }
+
+    /// <summary>True when there's nothing worth keeping, like a click without a drag.</summary>
+    public virtual bool IsEmpty => false;
+
+    protected static SolidColorBrush Solid(Color c, double opacity = 1)
+    {
+        var brush = new SolidColorBrush(c) { Opacity = opacity };
+        brush.Freeze();
+        return brush;
+    }
+
+    protected static Pen Stroke(Brush brush, double width, PenLineCap cap = PenLineCap.Round)
+    {
+        var pen = new Pen(brush, width) { StartLineCap = cap, EndLineCap = cap, LineJoin = PenLineJoin.Round };
+        pen.Freeze();
+        return pen;
+    }
+
+    /// <summary>Black or white, whichever reads better on this color.</summary>
+    public static Color ReadableOn(Color c) =>
+        0.299 * c.R + 0.587 * c.G + 0.114 * c.B > 150 ? Color.FromRgb(0x14, 0x14, 0x16) : Colors.White;
+}
+
+/// <summary>Anything defined by where the drag started and where it is now.</summary>
+public abstract class TwoPointAnnotation(Point start) : Annotation
+{
+    public Point Start { get; } = start;
+    public Point End { get; protected set; } = start;
+    public override bool IsEmpty => (End - Start).Length < 3;
+
+    protected static Point SnapAngle(Point from, Point to)
+    {
+        var v = to - from;
+        double step = Math.PI / 4, angle = Math.Round(Math.Atan2(v.Y, v.X) / step) * step;
+        var along = new Vector(Math.Cos(angle), Math.Sin(angle));
+        return from + along * (v.X * along.X + v.Y * along.Y);
+    }
+
+    protected static Point SnapSquare(Point from, Point to)
+    {
+        var v = to - from;
+        double side = Math.Max(Math.Abs(v.X), Math.Abs(v.Y));
+        return new(from.X + (v.X < 0 ? -side : side), from.Y + (v.Y < 0 ? -side : side));
+    }
+}
+
+public sealed class LineAnnotation(Point start, Color color, double width) : TwoPointAnnotation(start)
+{
+    public override void DragTo(Point p, bool straight) => End = straight ? SnapAngle(Start, p) : p;
+    public override void Draw(DrawingContext dc) => dc.DrawLine(Stroke(Solid(color), width), Start, End);
+}
+
+public sealed class ArrowAnnotation(Point start, Color color, double width) : TwoPointAnnotation(start)
+{
+    public override void DragTo(Point p, bool straight) => End = straight ? SnapAngle(Start, p) : p;
+
+    public override void Draw(DrawingContext dc)
+    {
+        var along = End - Start;
+        double length = along.Length;
+        if (length < 1) return;
+        along /= length;
+        var across = new Vector(-along.Y, along.X);
+        double head = Math.Min(width * 3.2 + 6, length), half = head * 0.46;
+
+        var brush = Solid(color);
+        var neck = End - along * head * 0.72; // the notch at the back of the head
+        dc.DrawLine(Stroke(brush, width), Start, neck);
+
+        var shape = new StreamGeometry();
+        using (var g = shape.Open())
+        {
+            g.BeginFigure(End, true, true);
+            g.LineTo(End - along * head + across * half, true, true);
+            g.LineTo(neck, true, true);
+            g.LineTo(End - along * head - across * half, true, true);
+        }
+        shape.Freeze();
+        dc.DrawGeometry(brush, Stroke(brush, Math.Max(1, width * 0.35)), shape);
+    }
+}
+
+public sealed class BoxAnnotation(Point start, Color color, double width) : TwoPointAnnotation(start)
+{
+    public override void DragTo(Point p, bool straight) => End = straight ? SnapSquare(Start, p) : p;
+
+    public override void Draw(DrawingContext dc)
+    {
+        // Odd widths are centered on a pixel and even widths between two, which keeps the edges sharp.
+        double shift = Math.Round(width) % 2 == 0 ? 0 : 0.5, corner = Math.Min(width, 5);
+        var rect = new Rect(
+            new Point(Math.Floor(Start.X) + shift, Math.Floor(Start.Y) + shift),
+            new Point(Math.Floor(End.X) + shift, Math.Floor(End.Y) + shift));
+        dc.DrawRoundedRectangle(null, Stroke(Solid(color), Math.Round(width)), rect, corner, corner);
+    }
+}
+
+/// <summary>Freehand: the pen, and the see-through highlighter.</summary>
+public sealed class StrokeAnnotation : Annotation
+{
+    private readonly List<Point> _points;
+    private readonly Pen _pen;
+
+    private StrokeAnnotation(Point start, Pen pen) => (_points, _pen) = ([start], pen);
+
+    public static StrokeAnnotation Pen(Point start, Color color, double width) => new(start, Stroke(Solid(color), width));
+    public static StrokeAnnotation Highlighter(Point start, Color color, double width) =>
+        new(start, Stroke(Solid(color, 0.42), width, PenLineCap.Flat));
+
+    public override bool IsEmpty => _points.Count < 2 && _pen.StartLineCap == PenLineCap.Flat;
+
+    public override void DragTo(Point p, bool straight)
+    {
+        if (straight)
+        {
+            var v = p - _points[0];
+            var end = Math.Abs(v.X) >= Math.Abs(v.Y) ? new Point(p.X, _points[0].Y) : new Point(_points[0].X, p.Y);
+            if (_points.Count > 1) _points.RemoveRange(1, _points.Count - 1);
+            _points.Add(end);
+        }
+        else if ((p - _points[^1]).Length >= 1.5) _points.Add(p);
+    }
+
+    public override void Draw(DrawingContext dc)
+    {
+        if (_points.Count == 1)
+        {
+            dc.DrawEllipse(_pen.Brush, null, _points[0], _pen.Thickness / 2, _pen.Thickness / 2);
+            return;
+        }
+        var path = new StreamGeometry();
+        using (var g = path.Open())
+        {
+            g.BeginFigure(_points[0], false, false);
+            for (int i = 1; i < _points.Count - 1; i++) // curve through the midpoints to smooth the hand jitter
+                g.QuadraticBezierTo(_points[i], _points[i] + (_points[i + 1] - _points[i]) / 2, true, true);
+            g.LineTo(_points[^1], true, true);
+        }
+        path.Freeze();
+        dc.DrawGeometry(null, _pen, path);
+    }
+}
+
+public sealed class TextAnnotation(Point origin, string text, Color color, double size) : Annotation
+{
+    public static readonly Typeface Face = new(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+
+    public override bool IsEmpty => string.IsNullOrWhiteSpace(text);
+
+    public override void Draw(DrawingContext dc) =>
+        dc.DrawText(new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, size, Solid(color), 1), origin);
+}
+
+/// <summary>A numbered bubble.</summary>
+public sealed class StepAnnotation(Point center, int number, Color color, double radius) : Annotation
+{
+    public int Number => number;
+
+    public override void Draw(DrawingContext dc)
+    {
+        var ink = ReadableOn(color);
+        dc.DrawEllipse(Solid(color), Stroke(Solid(Colors.White), Math.Max(1.5, radius * 0.11)), center, radius, radius);
+        var label = new FormattedText(number.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture,
+            FlowDirection.LeftToRight, TextAnnotation.Face, radius * (number < 10 ? 1.25 : number < 100 ? 1.05 : 0.8), Solid(ink), 1);
+        dc.DrawText(label, new Point(center.X - label.Width / 2, center.Y - label.Height / 2));
+    }
+}
+
+/// <summary>Covers an area with big blocks so private details can't be read.</summary>
+public sealed class PixelateAnnotation(PixelBuffer source, Point start, int block) : TwoPointAnnotation(start)
+{
+    private readonly int _seed = Random.Shared.Next();
+    private PxRect _area;
+    private BitmapSource? _mosaic;
+
+    public override bool IsEmpty => _area.Width < 3 || _area.Height < 3;
+
+    public override void DragTo(Point p, bool straight)
+    {
+        End = straight ? SnapSquare(Start, p) : p;
+        var a = new PxPoint((int)Math.Floor(Start.X), (int)Math.Floor(Start.Y));
+        var b = new PxPoint((int)Math.Floor(End.X), (int)Math.Floor(End.Y));
+        var area = PxRect.Spanning(a, b).Intersect(source.Bounds);
+        if (area == _area) return;
+        _area = area;
+        _mosaic = area.IsEmpty ? null : Blocks(source, area, block, _seed).ToBitmap();
+    }
+
+    public override void Draw(DrawingContext dc)
+    {
+        if (_mosaic != null) dc.DrawImage(_mosaic, _area.ToRect());
+    }
+
+    /// <summary>
+    /// Plain averages can sometimes be worked back into the original text, because the same text always
+    /// gives the same blocks. Mixing in a random neighbor and some noise breaks that link.
+    /// </summary>
+    internal static PixelBuffer Blocks(PixelBuffer source, PxRect area, int block, int seed)
+    {
+        int cols = (area.Width + block - 1) / block, rows = (area.Height + block - 1) / block;
+        var sums = new long[cols * rows * 4];
+        for (int y = 0; y < area.Height; y++)
+        {
+            var row = source.Row(area.Y + y).Slice(area.X, area.Width);
+            int line = y / block * cols;
+            for (int x = 0; x < row.Length; x++)
+            {
+                int i = (line + x / block) * 4;
+                uint p = row[x];
+                sums[i] += (p >> 16) & 255;
+                sums[i + 1] += (p >> 8) & 255;
+                sums[i + 2] += p & 255;
+                sums[i + 3]++;
+            }
+        }
+
+        var random = new Random(seed);
+        var colors = new uint[cols * rows];
+        for (int r = 0; r < rows; r++)
+            for (int c = 0; c < cols; c++)
+            {
+                int nr = Math.Clamp(r + random.Next(-1, 2), 0, rows - 1), nc = Math.Clamp(c + random.Next(-1, 2), 0, cols - 1);
+                int self = (r * cols + c) * 4, other = (nr * cols + nc) * 4, noise = random.Next(-9, 10);
+                double mix = 0.2 + random.NextDouble() * 0.3;
+                uint color = 0xFF000000;
+                for (int k = 0; k < 3; k++)
+                {
+                    double v = (double)sums[self + k] / sums[self + 3] * (1 - mix) + (double)sums[other + k] / sums[other + 3] * mix;
+                    color |= (uint)Math.Clamp((int)v + noise, 0, 255) << (16 - 8 * k);
+                }
+                colors[r * cols + c] = color;
+            }
+
+        var result = new PixelBuffer(area.Width, area.Height);
+        for (int y = 0; y < area.Height; y++)
+        {
+            var row = result.Row(y);
+            for (int x = 0; x < row.Length; x++) row[x] = colors[y / block * cols + x / block];
+        }
+        return result;
+    }
+}

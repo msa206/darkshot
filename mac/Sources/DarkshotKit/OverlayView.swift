@@ -1,0 +1,486 @@
+import AppKit
+
+enum OverlayMode { case screenshot, grabText, pickColor, ruler }
+
+enum OverlayAction { case cancel, copy, save, copyPath, grabText, scroll, pickColor, measure }
+
+struct OverlayResult {
+    let action: OverlayAction
+    /// The selection, in picture pixels.
+    let area: PxRect
+    let annotations: [Annotation]
+    /// The color or the measurement, for the modes that produce text.
+    var value: String?
+}
+
+/// Everything you see on one screen after pressing the hotkey: the frozen picture, the selection, the toolbars, the
+/// color picker and the ruler. It only reports what was chosen; copying and saving happen elsewhere.
+///
+/// The view is in points, like everything on a Mac. The selection and the drawings are in picture pixels, two of which
+/// fit in a point on a Retina screen.
+final class OverlayView: NSView {
+    private enum Drag { case none, select, adjust, draw, measure }
+
+    let picture: PixelBuffer
+    let drawing: Drawing
+    private let scale: CGFloat
+    private(set) var mode: OverlayMode
+    private(set) var area: PxRect?
+
+    var onFinish: (OverlayResult) -> Void = { _ in }
+    /// A selection started here, so other screens can drop theirs.
+    var onSelect: () -> Void = {}
+
+    let canvas: CanvasView
+    private(set) var tools: ToolStrip!
+    private(set) var actions: ActionStrip!
+    private let selection = SelectionView(), ruler = RulerView(), magnifier: MagnifierView, hint = HintView(), tip = TipView()
+    private let palette: Palette
+
+    private var drag = Drag.none
+    private var grip: Grip = []
+    private var cursor = PxPoint(x: 0, y: 0), anchor = PxPoint(x: 0, y: 0)
+    private var areaAtPress = PxRect(x: 0, y: 0, width: 0, height: 0)
+    private var measured: PxRect?
+    private var tolerance = 24
+    private var wheel: CGFloat = 0
+    /// Only the screen with the mouse shows the magnifier and the hint.
+    private var hasMouse = false
+    private var cursorSetAt = Date.distantPast
+
+    /// - Parameter scale: picture pixels per point.
+    init(picture: PixelBuffer, scale: CGFloat, mode: OverlayMode, ink: RGB) {
+        (self.picture, self.scale, self.mode) = (picture, scale, mode)
+        drawing = Drawing(picture: picture, ink: ink, scale: scale)
+        canvas = CanvasView(drawing)
+        magnifier = MagnifierView(picture)
+        palette = Palette(drawing)
+        super.init(frame: CGRect(x: 0, y: 0, width: CGFloat(picture.width) / scale, height: CGFloat(picture.height) / scale))
+        wantsLayer = true
+        layer?.masksToBounds = true
+
+        tools = ToolStrip(drawing, vertical: true) { [weak self] in self?.togglePalette() }
+        actions = ActionStrip([.scroll, .grabText, .copyPath, .save, .copy, .cancel]) { [weak self] in self?.choose($0) }
+        let background = OverlayLayerView(frame: bounds)
+        background.layer?.contents = picture.cgImage()
+        background.layer?.contentsGravity = .resize
+        background.layer?.magnificationFilter = .nearest
+        for layer in [background, canvas, selection, ruler] {
+            layer.frame = bounds
+            addSubview(layer)
+        }
+        for floating in [hint, tools, actions, palette, tip, magnifier] as [NSView] { addSubview(floating) }
+
+        tools.onTip = { [weak self] in self?.showTip($0, beside: true) }
+        actions.onTip = { [weak self] in self?.showTip($0, beside: false) }
+        palette.onDone = { [weak self] in self?.takeKeyboard() }
+        canvas.onTypingEnded = { [weak self] in self?.takeKeyboard() }
+        drawing.onChange = { [weak self] in
+            guard let self else { return }
+            tools.refresh()
+            palette.refresh()
+            canvas.restyleTyping()
+            updateCursor()
+        }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        refresh()
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    private func takeKeyboard() { window?.makeFirstResponder(self) }
+
+    func setMode(_ mode: OverlayMode) {
+        canvas.commitTyping()
+        self.mode = mode
+        drag = .none
+        measured = nil
+        showHint()
+        refresh()
+    }
+
+    func clearSelection() {
+        canvas.commitTyping()
+        area = nil
+        refresh()
+    }
+
+    /// The mouse is on this screen, or went to another one.
+    func setHasMouse(_ on: Bool, at point: CGPoint = .zero) {
+        hasMouse = on
+        if on {
+            cursor = pixel(point)
+            if area == nil { showHint() }
+        } else {
+            hint.isHidden = true
+        }
+        refresh()
+    }
+
+    // MARK: Mouse events
+
+    private func location(_ event: NSEvent) -> CGPoint {
+        let p = convert(event.locationInWindow, from: nil)
+        return CGPoint(x: p.x * scale, y: p.y * scale)
+    }
+
+    /// Over a toolbar the picture shouldn't react.
+    private func isOverToolbar(_ event: NSEvent) -> Bool {
+        let p = convert(event.locationInWindow, from: nil)
+        let toolbars: [NSView] = [tools, actions, palette]
+        return toolbars.contains { !$0.isHidden && $0.frame.contains(p) }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        window?.makeKey()
+        setHasMouse(true, at: location(event))
+    }
+
+    override func mouseExited(with event: NSEvent) { if drag == .none { setHasMouse(false) } }
+
+    override func mouseMoved(with event: NSEvent) {
+        if !hasMouse { setHasMouse(true, at: location(event)) }
+        if isOverToolbar(event) {
+            magnifier.isHidden = true
+            NSCursor.arrow.set()
+        } else {
+            move(to: location(event), straight: false)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        press(at: location(event), clicks: event.clickCount)
+    }
+
+    override func mouseDragged(with event: NSEvent) { move(to: location(event), straight: event.modifierFlags.contains(.shift)) }
+    override func mouseUp(with event: NSEvent) { release(at: location(event), straight: event.modifierFlags.contains(.shift)) }
+    override func rightMouseUp(with event: NSEvent) { stepBack() }
+
+    override func scrollWheel(with event: NSEvent) {
+        // A trackpad sends many tiny steps, a mouse wheel one per click.
+        wheel += event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 0.1 : 1) * (event.isDirectionInvertedFromDevice ? -1 : 1)
+        while abs(wheel) >= 1 {
+            turnWheel(wheel > 0 ? 1 : -1)
+            wheel -= wheel > 0 ? 1 : -1
+        }
+    }
+
+    // MARK: What they do
+
+    /// - Parameter p: in picture pixels, like everywhere below.
+    func press(at p: CGPoint, clicks: Int = 1) {
+        cursor = pixel(p)
+        anchor = cursor
+        tip.isHidden = true
+        hint.isHidden = true
+        palette.isHidden = true
+        if canvas.isTyping { canvas.commitTyping(); return } // the first click outside only finishes the text
+
+        if mode == .pickColor { finish(.pickColor, value: picture.color(at: cursor).hex); return }
+        if mode == .ruler { drag = .measure; return }
+
+        grip = mode == .screenshot ? area.map { Selection.hitTest($0, p, reach: 7 * scale) } ?? [] : []
+        let isDrawing = area != nil && drawing.tool != nil
+        if grip.isEdge || grip == .inside && !isDrawing, let area {
+            if grip == .inside && clicks == 2 { choose(.copy); return }
+            (drag, areaAtPress) = (.adjust, area)
+        } else if isDrawing, let tool = drawing.tool {
+            if tool.isSingleClick && grip != .inside { return } // it would land outside the picture
+            if tool == .text { canvas.startTyping(at: cursor.center) } else { drawing.press(cursor.center) }
+            drag = tool.isSingleClick ? .none : .draw
+        } else {
+            drag = .select
+        }
+        refresh()
+    }
+
+    func move(to p: CGPoint, straight: Bool) {
+        cursor = pixel(p)
+        switch drag {
+        // A new selection starts after a real drag. Once started, it may shrink back to a few pixels.
+        case .select where isRealDrag || area?.contains(anchor) == true:
+            if area == nil || !area!.contains(anchor) { onSelect() }
+            area = .spanning(anchor, cursor)
+        case .adjust:
+            area = Selection.adjust(areaAtPress, grip, dx: cursor.x - anchor.x, dy: cursor.y - anchor.y, limits: picture.bounds)
+        case .draw:
+            drawing.drag(cursor.center, straight: straight)
+            return
+        default: break
+        }
+        refresh()
+    }
+
+    func release(at p: CGPoint, straight: Bool) {
+        cursor = pixel(p)
+        let ended = drag
+        drag = .none
+        switch ended {
+        case .draw: drawing.release(cursor.center, straight: straight)
+        case .select where !isRealDrag:
+            area = nil
+            showHint()
+        case .select where mode == .grabText:
+            finish(.grabText)
+            return
+        case .measure where isRealDrag: measured = .spanning(anchor, cursor)
+        case .measure:
+            finish(.measure, value: sizeText(measured ?? measureHere()))
+            return
+        default: break
+        }
+        refresh()
+    }
+
+    func turnWheel(_ direction: Int) {
+        if mode == .ruler {
+            tolerance = max(0, min(120, tolerance + direction * 4))
+            refresh()
+        } else if area != nil {
+            drawing.size += direction
+        }
+    }
+
+    /// Right click: put the tool away, then the selection, then close.
+    func stepBack() {
+        if canvas.isTyping { canvas.commitTyping() }
+        else if drawing.tool != nil { drawing.tool = nil }
+        else if measured != nil { measured = nil; refresh() }
+        else if area != nil && mode == .screenshot { area = nil; showHint(); refresh() }
+        else { finish(.cancel) }
+    }
+
+    // MARK: Keyboard
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        // ⌘ shortcuts come through here, before the menu and the text box get them.
+        guard event.type == .keyDown, event.modifierFlags.contains(.command) else { return false }
+        if window?.firstResponder is NSTextView && !canvas.isTyping { return false } // the hex color box
+        if canvas.isTyping {
+            let isOutput = ["c", "s"].contains(event.charactersIgnoringModifiers?.lowercased()) && !canvas.hasTextSelection
+            guard isOutput else { return false }
+            canvas.commitTyping()
+        }
+        return pressKey(event)
+    }
+
+    override func keyDown(with event: NSEvent) { if !pressKey(event) { super.keyDown(with: event) } }
+
+    private func pressKey(_ event: NSEvent) -> Bool {
+        pressKey(code: event.keyCode, character: event.charactersIgnoringModifiers?.lowercased().first, event.modifierFlags.intersection([.command, .shift, .option, .control]))
+    }
+
+    @discardableResult
+    func pressKey(code: UInt16 = 0, character: Character? = nil, _ mods: NSEvent.ModifierFlags = []) -> Bool {
+        if code == 53 { // Esc
+            if !palette.isHidden { palette.isHidden = true }
+            else if drag == .draw { drawing.cancelDraft(); drag = .none }
+            else { finish(.cancel) }
+            return true
+        }
+        if let arrow = [123: (-1, 0), 124: (1, 0), 125: (0, 1), 126: (0, -1)][code] { nudge(arrow.0, arrow.1, mods); return true }
+        if mods.isEmpty && character == "c" { setMode(.pickColor); return true }
+        if mods.isEmpty && character == "m" { setMode(.ruler); return true }
+        if mode == .ruler && mods == .command && character == "c" { finish(.measure, value: sizeText(measured ?? measureHere())); return true }
+        if mode == .pickColor || mode == .ruler { return false }
+
+        if mods == .command && character == "a" {
+            onSelect()
+            area = picture.bounds
+            if mode == .grabText { finish(.grabText); return true }
+            hint.isHidden = true
+            refresh()
+            return true
+        }
+        guard area != nil else { return false }
+        if mods.isEmpty && character == "s" { choose(.scroll); return true }
+        if let action = Shortcuts.action(code: code, character: character, mods) { choose(action); return true }
+        return Shortcuts.edit(character, mods, drawing)
+    }
+
+    /// Arrows move the selection, with Shift they resize it, and with ⌘ they go 10 pixels at a time.
+    private func nudge(_ x: Int, _ y: Int, _ mods: NSEvent.ModifierFlags) {
+        let step = mods.contains(.command) ? 10 : 1
+        if let area, drag == .none, mode == .screenshot {
+            let grip: Grip = !mods.contains(.shift) ? .inside : x != 0 ? .right : .bottom
+            self.area = Selection.adjust(area, grip, dx: x * step, dy: y * step, limits: picture.bounds)
+            refresh()
+        } else if let window, let primary = NSScreen.screens.first {
+            // Aim by single pixels. The mouse is placed in desktop coordinates, which count from the top of the main screen.
+            let p = CGPoint(x: (CGFloat(cursor.x + x * step) + 0.5) / scale, y: (CGFloat(cursor.y + y * step) + 0.5) / scale)
+            let onScreen = window.convertPoint(toScreen: convert(p, to: nil))
+            CGWarpMouseCursorPosition(CGPoint(x: onScreen.x, y: primary.frame.maxY - onScreen.y))
+            move(to: CGPoint(x: p.x * scale, y: p.y * scale), straight: false)
+        }
+    }
+
+    // MARK: Finishing
+
+    private func choose(_ action: OverlayAction) {
+        guard action == .cancel || area != nil else { return }
+        canvas.commitTyping()
+        finish(action)
+    }
+
+    private func finish(_ action: OverlayAction, value: String? = nil) {
+        tip.isHidden = true
+        palette.isHidden = true
+        onFinish(OverlayResult(action: action, area: area ?? PxRect(x: 0, y: 0, width: 0, height: 0), annotations: drawing.items, value: value))
+    }
+
+    // MARK: Showing the state
+
+    private func refresh() {
+        let isShooting = mode == .screenshot || mode == .grabText
+        let isReady = mode == .screenshot && area != nil && drag != .select
+
+        selection.isHidden = !isShooting
+        canvas.isHidden = !isShooting || area == nil
+        canvas.clip = area?.cgRect
+        if isShooting { selection.show(area.map(points), size: area.map(sizeLabel) ?? "", handles: isReady) }
+
+        let showStrips = isReady && drag != .adjust
+        tools.isHidden = !showStrips
+        actions.isHidden = !showStrips
+        if showStrips, let area {
+            let placed = StripPlacement.place(area: points(area), screen: bounds, tools: tools.frame.size, actions: actions.frame.size, gap: 10)
+            (tools.frame, actions.frame) = (placed.tools, placed.actions)
+        } else {
+            palette.isHidden = true
+            tip.isHidden = true
+        }
+
+        let isMeasuring = drag == .measure && isRealDrag
+        ruler.isHidden = mode != .ruler || !hasMouse && measured == nil
+        if !ruler.isHidden {
+            if isMeasuring { measured = nil }
+            if let measured {
+                let box = points(measured)
+                ruler.show(box, cross: nil, label: EdgeFinder.describe(measured, scale: scale), anchor: CGPoint(x: box.maxX, y: box.maxY))
+            } else if isMeasuring {
+                ruler.show(points(.spanning(anchor, cursor)), cross: nil, label: nil, anchor: .zero)
+            } else {
+                let here = measureHere(), at = CGPoint(x: cursor.center.x / scale, y: cursor.center.y / scale)
+                ruler.show(points(here), cross: at, label: EdgeFinder.describe(here, scale: scale), anchor: at)
+            }
+        }
+
+        // The magnifier helps while aiming at an exact pixel and is in the way the rest of the time.
+        let isAiming = mode == .pickColor || isMeasuring || isShooting && (area == nil || drag == .select || drag == .adjust && grip != .inside)
+        magnifier.isHidden = !isAiming || !hasMouse
+        if !magnifier.isHidden { placeMagnifier(isMeasuring ? .spanning(anchor, cursor) : drag != .none ? area : nil) }
+        if !hint.isHidden { placeHint() }
+        updateCursor()
+    }
+
+    private func placeMagnifier(_ measured: PxRect?) {
+        magnifier.show(cursor, measured: measured.map(sizeLabel), colorFirst: mode == .pickColor)
+        let size = MagnifierView.size, gap: CGFloat = 22, at = CGPoint(x: CGFloat(cursor.x) / scale, y: CGFloat(cursor.y) / scale)
+        magnifier.setFrameOrigin(CGPoint(
+            x: (at.x + gap + size.width <= bounds.maxX ? at.x + gap : at.x - gap - size.width).rounded(),
+            y: (at.y + gap + size.height <= bounds.maxY ? at.y + gap : at.y - gap - size.height).rounded()))
+    }
+
+    private func showHint() {
+        switch mode {
+        case .screenshot: hint.show([("Drag", "select"), ("⌘A", "whole screen"), ("C", "pick a color"), ("M", "measure"), ("Esc", "close")])
+        case .grabText: hint.show([("Drag", "over the text to copy it"), ("Esc", "close")])
+        case .pickColor: hint.show([("Click", "copy the color"), ("Esc", "close")])
+        case .ruler: hint.show([("Click", "copy the size"), ("Drag", "measure a box"), ("Scroll", "edge sensitivity"), ("Esc", "close")])
+        }
+        hint.isHidden = !hasMouse
+        placeHint()
+    }
+
+    /// At the bottom, above where the Dock usually is, and jumps to the top when the mouse comes near.
+    private func placeHint() {
+        let size = hint.frame.size, isLow = CGFloat(cursor.y) / scale > bounds.height * 0.7
+        hint.setFrameOrigin(CGPoint(x: ((bounds.width - size.width) / 2).rounded(), y: (isLow ? 60 : bounds.height - 110 - size.height).rounded()))
+    }
+
+    private func showTip(_ button: IconButton?, beside: Bool) {
+        if let button, palette.isHidden { tip.show(button, in: self, beside: beside) } else { tip.isHidden = true }
+    }
+
+    func togglePalette() {
+        tip.isHidden = true
+        palette.isHidden.toggle()
+        guard !palette.isHidden else { return }
+        let swatch = tools.swatch.convert(tools.swatch.bounds, to: self), size = palette.frame.size, gap: CGFloat = 8
+        let x = tools.frame.maxX + gap + size.width <= bounds.maxX ? tools.frame.maxX + gap : tools.frame.minX - gap - size.width
+        palette.setFrameOrigin(CGPoint(x: x.rounded(), y: max(gap, min(swatch.midY - size.height / 2, bounds.maxY - gap - size.height)).rounded()))
+    }
+
+    /// The app under the overlay is still the active one, and puts its own cursor back when the mouse leaves it. AppKit
+    /// doesn't notice, and skips setting ours again. So every now and then, switch to another one first.
+    func updateCursor() {
+        guard hasMouse else { return }
+        if Date().timeIntervalSince(cursorSetAt) > 0.25 {
+            NSCursor.arrow.set()
+            cursorSetAt = Date()
+        }
+        guard mode == .screenshot, let area, drag != .select else { NSCursor.crosshair.set(); return }
+        let held = drag == .adjust ? grip : Selection.hitTest(area, cursor.center, reach: 7 * scale)
+        switch held {
+        case .left, .right: NSCursor.resizeLeftRight.set()
+        case .top, .bottom: NSCursor.resizeUpDown.set()
+        case [.left, .top], [.right, .bottom]: NSCursor.resizeDiagonally(fallingRight: true).set()
+        case [.right, .top], [.left, .bottom]: NSCursor.resizeDiagonally(fallingRight: false).set()
+        case .inside where drawing.tool == nil: (drag == .adjust ? NSCursor.closedHand : .openHand).set()
+        case .inside where drawing.tool == .text: NSCursor.iBeam.set()
+        default: NSCursor.crosshair.set()
+        }
+    }
+
+    // MARK: Helpers
+
+    private var isRealDrag: Bool { CGFloat(max(abs(cursor.x - anchor.x), abs(cursor.y - anchor.y))) >= 4 * scale }
+
+    private func measureHere() -> PxRect { EdgeFinder.measure(picture, at: cursor, tolerance: tolerance) }
+    private func sizeText(_ r: PxRect) -> String { "\(r.width) x \(r.height)" }
+    private func sizeLabel(_ r: PxRect) -> String { "\(r.width) × \(r.height)" }
+
+    private func pixel(_ p: CGPoint) -> PxPoint {
+        PxPoint(x: max(0, min(picture.width - 1, Int((p.x + 0.01).rounded(.down)))), y: max(0, min(picture.height - 1, Int((p.y + 0.01).rounded(.down)))))
+    }
+
+    private func points(_ r: PxRect) -> CGRect {
+        CGRect(x: CGFloat(r.x) / scale, y: CGFloat(r.y) / scale, width: CGFloat(r.width) / scale, height: CGFloat(r.height) / scale)
+    }
+}
+
+/// The keys that work the same in the overlay and in the scrolling capture editor.
+@MainActor
+enum Shortcuts {
+    static func action(code: UInt16, character: Character?, _ mods: NSEvent.ModifierFlags) -> OverlayAction? {
+        if code == 36 && mods.isEmpty { return .copy } // Return
+        switch (character, mods) {
+        case ("c", .command): return .copy
+        case ("c", [.command, .shift]): return .copyPath
+        case ("s", .command): return .save
+        case ("g", []): return .grabText
+        default: return nil
+        }
+    }
+
+    /// Undo, redo and the one-letter tool keys.
+    static func edit(_ character: Character?, _ mods: NSEvent.ModifierFlags, _ drawing: Drawing) -> Bool {
+        if character == "z" && mods == .command { drawing.undo(); return true }
+        if character == "z" && mods == [.command, .shift] { drawing.redo(); return true }
+        guard mods.isEmpty, let tool = Tool.allCases.first(where: { $0.key == character }) else { return false }
+        drawing.toggle(tool)
+        return true
+    }
+}
+
+extension NSCursor {
+    /// The diagonal resize cursors only became public in macOS 15. Before that, the crosshair has to do.
+    static func resizeDiagonally(fallingRight: Bool) -> NSCursor {
+        if #available(macOS 15, *) { return .frameResize(position: fallingRight ? .topLeft : .topRight, directions: .all) }
+        return .crosshair
+    }
+}
