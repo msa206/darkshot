@@ -502,6 +502,53 @@ public class OverlayTests
         Assert.AreEqual((null, Cursors.Cross), (s.View.Annotations.Brush, s.View.Cursor));
     });
 
+    /// <summary>An underline from a shaky hand.</summary>
+    private static Point[] Shaky(double scale = 1) =>
+        [.. Enumerable.Range(0, 101).Select(i => new Point((200 + i * 3) * scale, (300 + 2 * Math.Sin(i / 1.6) + Math.Sin(i / 2.9)) * scale))];
+
+    [TestMethod]
+    public void The_pen_steadies_the_hand() => Ui.Run(() =>
+    {
+        using var s = new Session();
+        s.Drag(100, 70, 979, 689).Press(Key.P);
+        var drawn = Shaky();
+        s.View.PointerMove(drawn[0]);
+        s.View.PointerDown(drawn[0]);
+        foreach (var p in drawn[1..^1]) s.View.PointerMove(p);
+        s.View.PointerUp(drawn[^1]);
+
+        var line = ((StrokeAnnotation)s.View.Annotations.Items.Single()).Line;
+        Assert.IsTrue((line[0] - drawn[0]).Length < 1 && (line[^1] - drawn[^1]).Length < 1, "it starts and ends at the mouse");
+        Assert.IsTrue(drawn.Max(p => Math.Abs(p.Y - 300)) > 2.5);
+        Assert.IsTrue(line.Where(p => p.X is > 215 and < 485).Max(p => Math.Abs(p.Y - 300)) < 1, "the shake is gone");
+    });
+
+    [TestMethod]
+    public void Steadying_keeps_the_shape()
+    {
+        static double Off(IEnumerable<Point> line, Func<Point, double> distance) => line.Max(p => Math.Abs(distance(p)));
+        static Point[] Circle(double radius) =>
+            [.. Enumerable.Range(0, 49).Select(i => new Point(300 + radius * Math.Cos(i * Math.PI / 24), 300 + radius * Math.Sin(i * Math.PI / 24)))];
+
+        foreach (double radius in new[] { 8, 20, 80 }) // from a small letter to a ring around something
+            Assert.IsTrue(Off(Stabilizer.Smooth(Circle(radius), 1), p => (p - new Point(300, 300)).Length - radius) < radius * 0.08, $"a circle of {radius}");
+
+        Point[] corner = [.. Enumerable.Range(0, 31).Select(i => new Point(200 + i * 4, 200)), .. Enumerable.Range(1, 30).Select(i => new Point(320, 200 + i * 4))];
+        Assert.IsTrue(Stabilizer.Smooth(corner, 1).Min(p => (p - new Point(320, 200)).Length) < 7, "a corner stays a corner");
+
+        // What's already drawn stays put while the line goes on.
+        var drawn = Shaky();
+        var (some, all) = (Stabilizer.Smooth(drawn[..90], 1), Stabilizer.Smooth(drawn, 1));
+        for (int i = 0; i < 90; i++) Assert.IsTrue((some[i] - all[i]).Length < 0.01);
+
+        // The same at any scaling, and the same numbers as in the Mac app's tests.
+        var big = Stabilizer.Smooth(Shaky(2), 2);
+        Assert.AreEqual(all.Count, big.Count);
+        for (int i = 0; i < all.Count; i++) Assert.IsTrue((big[i] - (all[i] + (Vector)all[i])).Length < 0.001);
+        foreach (var (i, x, y) in new[] { (5, 209.494, 300.392), (40, 276.570, 300.162), (100, 391.718, 299.997) })
+            Assert.IsTrue((all[i] - new Point(x, y)).Length < 0.002);
+    }
+
     [TestMethod]
     public void Measuring() => Ui.Run(() =>
     {
@@ -571,6 +618,15 @@ public class OverlayTests
             s.View.Annotations.Size = 10;
             s.Snapshot($"overlay-13-size-{name}", Left);
             s.Drag(400, 300, 620, 420, release: false).Snapshot($"overlay-14-drawing-{name}", Left);
+        }
+        using (var s = new Session())
+        {
+            s.Drag(100, 70, 979, 689).Press(Key.P);
+            var line = Shaky();
+            s.View.PointerMove(line[0]);
+            s.View.PointerDown(line[0]);
+            foreach (var p in line) s.View.PointerMove(p);
+            s.Snapshot("overlay-15-steady-pen", Left);
         }
     });
 }

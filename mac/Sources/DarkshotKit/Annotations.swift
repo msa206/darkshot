@@ -126,11 +126,14 @@ final class StrokeAnnotation: Annotation {
     static let highlighterOpacity: CGFloat = 0.42
 
     private var points: [CGPoint]
-    private let color: RGB, width: CGFloat, isHighlighter: Bool
+    /// The line as it's drawn. The pen's is stabilized.
+    private(set) var line: [CGPoint]
+    private let color: RGB, width: CGFloat, isHighlighter: Bool, scale: CGFloat
     private var box: CGRect
 
-    init(start: CGPoint, color: RGB, width: CGFloat, isHighlighter: Bool) {
-        (points, self.color, self.width, self.isHighlighter) = ([start], color, width, isHighlighter)
+    init(start: CGPoint, color: RGB, width: CGFloat, isHighlighter: Bool, scale: CGFloat) {
+        (points, line) = ([start], [start])
+        (self.color, self.width, self.isHighlighter, self.scale) = (color, width, isHighlighter, scale)
         box = CGRect(origin: start, size: .zero)
     }
 
@@ -143,8 +146,11 @@ final class StrokeAnnotation: Annotation {
             points = [first, abs(p.x - first.x) >= abs(p.y - first.y) ? CGPoint(x: p.x, y: first.y) : CGPoint(x: first.x, y: p.y)]
         } else if hypot(p.x - points[points.count - 1].x, p.y - points[points.count - 1].y) >= 1.5 {
             points.append(p)
+        } else {
+            return
         }
-        box = box.union(CGRect(origin: points[points.count - 1], size: .zero))
+        line = isHighlighter ? points : Stabilizer.smooth(points, scale: scale)
+        box = line.reduce(CGRect(origin: first, size: .zero)) { $0.union(CGRect(origin: $1, size: .zero)) }
     }
 
     override func draw(in c: CGContext) {
@@ -155,13 +161,13 @@ final class StrokeAnnotation: Annotation {
             return
         }
         let path = CGMutablePath()
-        path.move(to: points[0])
-        if points.count > 2 {
-            for i in 1..<(points.count - 1) { // curve through the midpoints to smooth the hand jitter
-                path.addQuadCurve(to: CGPoint(x: (points[i].x + points[i + 1].x) / 2, y: (points[i].y + points[i + 1].y) / 2), control: points[i])
+        path.move(to: line[0])
+        if line.count > 2 {
+            for i in 1..<(line.count - 1) { // curve through the midpoints, so there are no corners between points
+                path.addQuadCurve(to: CGPoint(x: (line[i].x + line[i + 1].x) / 2, y: (line[i].y + line[i + 1].y) / 2), control: line[i])
             }
         }
-        path.addLine(to: points[points.count - 1])
+        path.addLine(to: line[line.count - 1])
         c.setStrokeColor(color.cgColor(alpha: isHighlighter ? Self.highlighterOpacity : 1))
         c.setLineWidth(width)
         c.setLineCap(isHighlighter ? .butt : .round)

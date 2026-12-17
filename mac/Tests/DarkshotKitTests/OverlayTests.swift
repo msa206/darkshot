@@ -352,6 +352,47 @@ final class OverlayTests: XCTestCase {
         XCTAssertFalse(drawing.replacesCursor)
     }
 
+    /// An underline from a shaky hand.
+    private func shaky(_ scale: CGFloat = 1) -> [CGPoint] {
+        (0...100).map { i in
+            let t = CGFloat(i)
+            let y: CGFloat = 300 + 2 * sin(t / 1.6) + sin(t / 2.9)
+            return CGPoint(x: (200 + t * 3) * scale, y: y * scale)
+        }
+    }
+
+    func testThePenSteadiesTheHand() throws {
+        let drawing = Drawing(picture: PixelBuffer(width: 1280, height: 800, fill: 0xFFFFFF), ink: RGB(0xFF3B30), scale: 1), drawn = shaky()
+        drawing.tool = .pen
+        drawing.press(drawn[0])
+        for p in drawn.dropFirst().dropLast() { drawing.drag(p, straight: false) }
+        drawing.release(drawn[100], straight: false)
+
+        let line = try XCTUnwrap(drawing.items.first as? StrokeAnnotation).line
+        XCTAssertEqual(line.first, drawn.first)
+        XCTAssertEqual(line.last, drawn.last)
+        XCTAssertGreaterThan(drawn.map { abs($0.y - 300) }.max() ?? 0, 2.5)
+        XCTAssertLessThan(line.filter { $0.x > 215 && $0.x < 485 }.map { abs($0.y - 300) }.max() ?? 9, 1, "the shake is gone")
+    }
+
+    func testSteadyingKeepsTheShape() {
+        for radius: CGFloat in [8, 20, 80] { // from a small letter to a ring around something
+            let circle = (0...48).map { i -> CGPoint in
+                let angle = CGFloat(i) * .pi / 24
+                return CGPoint(x: 300 + radius * cos(angle), y: 300 + radius * sin(angle))
+            }
+            let off = Stabilizer.smooth(circle, scale: 1).map { abs(hypot($0.x - 300, $0.y - 300) - radius) }.max() ?? 99
+            XCTAssertLessThan(off, radius * 0.08, "a circle of \(radius)")
+        }
+
+        // The same at any scaling, and the same numbers as in the Windows app's tests.
+        let all = Stabilizer.smooth(shaky(), scale: 1), big = Stabilizer.smooth(shaky(2), scale: 2)
+        XCTAssertEqual(all.count, big.count)
+        for (a, b) in zip(all, big) { XCTAssertLessThan(hypot(b.x - 2 * a.x, b.y - 2 * a.y), 0.001) }
+        let expected: [(Int, CGFloat, CGFloat)] = [(5, 209.494, 300.392), (40, 276.570, 300.162), (100, 391.718, 299.997)]
+        for (i, x, y) in expected { XCTAssertLessThan(hypot(all[i].x - x, all[i].y - y), 0.002) }
+    }
+
     func testRightClickStepsBackOneThingAtATime() {
         let s = Session()
         s.drag(100, 100, 900, 600).key("a")

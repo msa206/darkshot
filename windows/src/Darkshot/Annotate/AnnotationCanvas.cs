@@ -135,7 +135,7 @@ public sealed class AnnotationCanvas : Canvas
             Tool.Arrow => new ArrowAnnotation(p, Color, LineWidth),
             Tool.Box => new BoxAnnotation(p, Color, LineWidth),
             Tool.Line => new LineAnnotation(p, Color, LineWidth),
-            Tool.Pen => StrokeAnnotation.Pen(p, Color, LineWidth),
+            Tool.Pen => StrokeAnnotation.Pen(p, Color, LineWidth, UiScale),
             Tool.Highlighter => StrokeAnnotation.Highlighter(p, Color, MarkerWidth),
             Tool.Pixelate => new PixelateAnnotation(_picture, p, BlockSize),
             _ => null,

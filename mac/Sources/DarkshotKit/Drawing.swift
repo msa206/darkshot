@@ -155,8 +155,8 @@ final class Drawing {
         case .arrow: draft = ArrowAnnotation(start: p, color: color, width: line)
         case .box: draft = BoxAnnotation(start: p, color: color, width: line)
         case .line: draft = LineAnnotation(start: p, color: color, width: line)
-        case .pen: draft = StrokeAnnotation(start: p, color: color, width: line, isHighlighter: false)
-        case .highlighter: draft = StrokeAnnotation(start: p, color: color, width: markerWidth, isHighlighter: true)
+        case .pen: draft = StrokeAnnotation(start: p, color: color, width: line, isHighlighter: false, scale: scale)
+        case .highlighter: draft = StrokeAnnotation(start: p, color: color, width: markerWidth, isHighlighter: true, scale: scale)
         case .pixelate: draft = PixelateAnnotation(picture: picture, start: p, block: blockSize)
         case .text, nil: break // typing needs a text field, so the view does that
         }

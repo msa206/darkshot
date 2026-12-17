@@ -119,12 +119,16 @@ public sealed class StrokeAnnotation : Annotation
 
     private readonly List<Point> _points;
     private readonly Pen _pen;
+    private readonly double? _steady; // the monitor's scaling, when the line gets stabilized
 
-    private StrokeAnnotation(Point start, Pen pen) => (_points, _pen) = ([start], pen);
+    private StrokeAnnotation(Point start, Pen pen, double? steady = null) => (_points, _pen, _steady) = ([start], pen, steady);
 
-    public static StrokeAnnotation Pen(Point start, Color color, double width) => new(start, Stroke(Solid(color), width));
+    public static StrokeAnnotation Pen(Point start, Color color, double width, double scale) => new(start, Stroke(Solid(color), width), scale);
     public static StrokeAnnotation Highlighter(Point start, Color color, double width) =>
         new(start, Stroke(Solid(color, HighlighterOpacity), width, PenLineCap.Flat));
+
+    /// <summary>The line as it's drawn.</summary>
+    internal IReadOnlyList<Point> Line => _steady is { } scale ? Stabilizer.Smooth(_points, scale) : _points;
 
     public override bool IsEmpty => _points.Count < 2 && _pen.StartLineCap == PenLineCap.Flat;
 
@@ -149,13 +153,14 @@ public sealed class StrokeAnnotation : Annotation
             else dc.DrawEllipse(_pen.Brush, null, _points[0], half, half);
             return;
         }
+        var line = Line;
         var path = new StreamGeometry();
         using (var g = path.Open())
         {
-            g.BeginFigure(_points[0], false, false);
-            for (int i = 1; i < _points.Count - 1; i++) // curve through the midpoints to smooth the hand jitter
-                g.QuadraticBezierTo(_points[i], _points[i] + (_points[i + 1] - _points[i]) / 2, true, true);
-            g.LineTo(_points[^1], true, true);
+            g.BeginFigure(line[0], false, false);
+            for (int i = 1; i < line.Count - 1; i++) // curve through the midpoints, so there are no corners between points
+                g.QuadraticBezierTo(line[i], line[i] + (line[i + 1] - line[i]) / 2, true, true);
+            g.LineTo(line[^1], true, true);
         }
         path.Freeze();
         dc.DrawGeometry(null, _pen, path);
