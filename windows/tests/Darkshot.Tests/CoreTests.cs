@@ -221,11 +221,15 @@ public class PictureTests
     [TestMethod]
     public void Pixelating_hides_the_content_and_differs_every_time() => Ui.Run(() =>
     {
-        var text = Fake.Draw(300, 60, dc => dc.DrawText(Fake.Text("secret-password-123", 20, Colors.Black), new(10, 15)));
+        static PixelBuffer Page(string secret) => Fake.Draw(300, 60, dc => dc.DrawText(Fake.Text(secret, 20, Colors.Black), new(10, 15)));
+        var text = Page("secret-password-123");
         var area = new PxRect(5, 10, 250, 40);
         var one = PixelateAnnotation.Blocks(text, area, 14, 1);
         var two = PixelateAnnotation.Blocks(text, area, 14, 2);
         Assert.IsFalse(one.Data.AsSpan().SequenceEqual(two.Data));
+        var other = PixelateAnnotation.Blocks(Page("something else"), area, 14, 1);
+        Assert.IsTrue(one.Data.AsSpan().SequenceEqual(other.Data), "the blocks say nothing about what's under them");
+        PixelateAnnotation.Blocks(text, text.Bounds, 14, 1); // nothing around it to take a color from
         var found = new HashSet<uint>(one.Data);
         Assert.IsTrue(found.Count <= 18 * 3, $"{found.Count} colors, expected one per block");
 

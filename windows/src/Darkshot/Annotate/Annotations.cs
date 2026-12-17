@@ -209,43 +209,24 @@ public sealed class PixelateAnnotation(PixelBuffer source, Point start, int bloc
     }
 
     /// <summary>
-    /// Plain averages can sometimes be worked back into the original text, because the same text always
-    /// gives the same blocks. Mixing in a random neighbor and some noise breaks that link.
+    /// Looks pixelated, but every block is made up. Real averages can be matched against guesses until the text is
+    /// found, even with noise on top. So this never looks inside the area, only at the color around it.
     /// </summary>
     internal static PixelBuffer Blocks(PixelBuffer source, PxRect area, int block, int seed)
     {
-        int cols = (area.Width + block - 1) / block, rows = (area.Height + block - 1) / block;
-        var sums = new long[cols * rows * 4];
-        for (int y = 0; y < area.Height; y++)
-        {
-            var row = source.Row(area.Y + y).Slice(area.X, area.Width);
-            int line = y / block * cols;
-            for (int x = 0; x < row.Length; x++)
-            {
-                int i = (line + x / block) * 4;
-                uint p = row[x];
-                sums[i] += (p >> 16) & 255;
-                sums[i + 1] += (p >> 8) & 255;
-                sums[i + 2] += p & 255;
-                sums[i + 3]++;
-            }
-        }
+        uint around = ColorAround(source, area);
+        int red = (int)(around >> 16), green = (int)(around >> 8 & 255), blue = (int)(around & 255);
+        int ink = 0.299 * red + 0.587 * green + 0.114 * blue > 128 ? 0 : 255;
 
-        var random = new Random(seed);
+        int cols = (area.Width + block - 1) / block, rows = (area.Height + block - 1) / block;
         var colors = new uint[cols * rows];
         for (int r = 0; r < rows; r++)
             for (int c = 0; c < cols; c++)
             {
-                int nr = Math.Clamp(r + random.Next(-1, 2), 0, rows - 1), nc = Math.Clamp(c + random.Next(-1, 2), 0, cols - 1);
-                int self = (r * cols + c) * 4, other = (nr * cols + nc) * 4, noise = random.Next(-9, 10);
-                double mix = 0.2 + random.NextDouble() * 0.3;
-                uint color = 0xFF000000;
-                for (int k = 0; k < 3; k++)
-                {
-                    double v = (double)sums[self + k] / sums[self + 3] * (1 - mix) + (double)sums[other + k] / sums[other + 3] * mix;
-                    color |= (uint)Math.Clamp((int)v + noise, 0, 255) << (16 - 8 * k);
-                }
-                colors[r * cols + c] = color;
+                // From the block's own position, so the blocks don't shimmer while you drag.
+                double strength = (uint)HashCode.Combine(seed, r, c) / (double)uint.MaxValue * 0.6;
+                uint Mix(int from) => (uint)(from + (ink - from) * strength);
+                colors[r * cols + c] = 0xFF000000 | Mix(red) << 16 | Mix(green) << 8 | Mix(blue);
             }
 
         var result = new PixelBuffer(area.Width, area.Height);
@@ -255,5 +236,23 @@ public sealed class PixelateAnnotation(PixelBuffer source, Point start, int bloc
             for (int x = 0; x < row.Length; x++) row[x] = colors[y / block * cols + x / block];
         }
         return result;
+    }
+
+    /// <summary>Roughly the most common color right outside the area, or gray when there's nothing outside it.</summary>
+    private static uint ColorAround(PixelBuffer source, PxRect area)
+    {
+        var outer = PxRect.FromEdges(area.X - 4, area.Y - 4, area.Right + 4, area.Bottom + 4).Intersect(source.Bounds);
+        var counts = new Dictionary<uint, int>();
+        uint common = 0x808080;
+        int most = 0;
+        for (int y = outer.Y; y < outer.Bottom; y++)
+            for (int x = outer.X; x < outer.Right; x++)
+            {
+                if (area.Contains(new(x, y))) { x = area.Right - 1; continue; }
+                uint color = source[x, y] & 0xF0F0F0 | 0x080808;
+                int count = counts[color] = counts.GetValueOrDefault(color) + 1;
+                if (count > most) (most, common) = (count, color);
+            }
+        return common;
     }
 }

@@ -142,11 +142,17 @@ final class PictureTests: XCTestCase {
     }
 
     func testPixelatingMakesSolidBlocksThatDifferEveryTime() {
-        let text = PixelBuffer(width: 300, height: 60, fill: 0xFFFFFF)
-        text.draw { _ in NSAttributedString(string: "secret-password-123", attributes: [.font: NSFont.systemFont(ofSize: 20)]).draw(at: CGPoint(x: 10, y: 15)) }
-        let area = PxRect(x: 5, y: 10, width: 250, height: 40)
+        func page(_ secret: String) -> PixelBuffer {
+            let picture = PixelBuffer(width: 300, height: 60, fill: 0xFFFFFF)
+            picture.draw { _ in NSAttributedString(string: secret, attributes: [.font: NSFont.systemFont(ofSize: 20)]).draw(at: CGPoint(x: 10, y: 15)) }
+            return picture
+        }
+        let text = page("secret-password-123"), area = PxRect(x: 5, y: 10, width: 250, height: 40)
         let one = PixelateAnnotation.blocks(text, area, block: 14, seed: 1), two = PixelateAnnotation.blocks(text, area, block: 14, seed: 2)
         XCTAssertFalse(one.pixels.elementsEqual(two.pixels))
+        let other = PixelateAnnotation.blocks(page("something else"), area, block: 14, seed: 1)
+        XCTAssertTrue(one.pixels.elementsEqual(other.pixels), "the blocks say nothing about what's under them")
+        _ = PixelateAnnotation.blocks(text, text.bounds, block: 14, seed: 1) // nothing around it to take a color from
         let annotation = PixelateAnnotation(picture: text, start: CGPoint(x: 5, y: 10), block: 14)
         annotation.drag(to: CGPoint(x: 254, y: 49), straight: false)
         let result = text.composed(text.bounds, [annotation])

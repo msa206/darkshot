@@ -241,34 +241,21 @@ final class PixelateAnnotation: TwoPointAnnotation {
         if let mosaic { c.drawUpright(mosaic, in: area.cgRect) }
     }
 
-    /// Plain averages can sometimes be worked back into the original text, because the same text always gives the same
-    /// blocks. Mixing in a random neighbor and some noise breaks that link.
+    /// Looks pixelated, but every block is made up. Real averages can be matched against guesses until the text is found,
+    /// even with noise on top. So this never looks inside the area, only at the color around it.
     static func blocks(_ source: PixelBuffer, _ area: PxRect, block: Int, seed: UInt64) -> PixelBuffer {
-        let cols = (area.width + block - 1) / block, rows = (area.height + block - 1) / block
-        var sums = Array(repeating: (r: 0, g: 0, b: 0, n: 0), count: cols * rows)
-        for y in 0..<area.height {
-            let line = y / block * cols
-            for x in 0..<area.width {
-                let p = source[area.x + x, area.y + y], i = line + x / block
-                sums[i].r += Int(p >> 16)
-                sums[i].g += Int(p >> 8 & 255)
-                sums[i].b += Int(p & 255)
-                sums[i].n += 1
-            }
-        }
+        let around = colorAround(source, area)
+        let ink: Double = 0.299 * Double(around.red) + 0.587 * Double(around.green) + 0.114 * Double(around.blue) > 128 ? 0 : 255
 
-        var random = SplitMix(state: seed)
+        let cols = (area.width + block - 1) / block, rows = (area.height + block - 1) / block
         var colors = Array(repeating: UInt32(0), count: cols * rows)
         for r in 0..<rows {
             for c in 0..<cols {
-                let nr = max(0, min(rows - 1, r + Int.random(in: -1...1, using: &random))), nc = max(0, min(cols - 1, c + Int.random(in: -1...1, using: &random)))
-                let own = sums[r * cols + c], other = sums[nr * cols + nc]
-                let noise = Int.random(in: -9...9, using: &random), mix = Double.random(in: 0.2...0.5, using: &random)
-                func blend(_ a: Int, _ b: Int) -> UInt32 {
-                    let v = Double(a) / Double(own.n) * (1 - mix) + Double(b) / Double(other.n) * mix
-                    return UInt32(max(0, min(255, Int(v) + noise)))
-                }
-                colors[r * cols + c] = 0xFF000000 | blend(own.r, other.r) << 16 | blend(own.g, other.g) << 8 | blend(own.b, other.b)
+                // From the block's own position, so the blocks don't shimmer while you drag.
+                var random = SplitMix(state: seed &+ UInt64(r * 65_537 + c))
+                let strength = Double.random(in: 0...0.6, using: &random)
+                func mix(_ from: Int) -> UInt32 { UInt32(Double(from) + (ink - Double(from)) * strength) }
+                colors[r * cols + c] = 0xFF000000 | mix(around.red) << 16 | mix(around.green) << 8 | mix(around.blue)
             }
         }
 
@@ -278,6 +265,23 @@ final class PixelateAnnotation: TwoPointAnnotation {
             for x in 0..<area.width { row[x] = colors[line + x / block] }
         }
         return result
+    }
+
+    /// Roughly the most common color right outside the area, or gray when there's nothing outside it.
+    private static func colorAround(_ source: PixelBuffer, _ area: PxRect) -> RGB {
+        let outer = PxRect.edges(area.x - 4, area.y - 4, area.right + 4, area.bottom + 4).intersection(source.bounds)
+        var counts: [UInt32: Int] = [:], common: UInt32 = 0x808080, most = 0
+        for y in outer.y..<outer.bottom {
+            let isBeside = y >= area.y && y < area.bottom
+            for columns in isBeside ? [outer.x..<area.x, area.right..<outer.right] : [outer.x..<outer.right] {
+                for x in columns {
+                    let color = source[x, y] & 0xF0F0F0 | 0x080808, count = counts[color, default: 0] + 1
+                    counts[color] = count
+                    if count > most { (most, common) = (count, color) }
+                }
+            }
+        }
+        return RGB(common)
     }
 }
 
