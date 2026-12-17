@@ -431,7 +431,75 @@ public class OverlayTests
         s.Press(Key.C);
         Assert.IsTrue(canvas.ShowsNextStep);
         s.Press(Key.A);
-        Assert.AreEqual((false, Cursors.Cross), (canvas.ShowsNextStep, s.View.Cursor));
+        Assert.IsFalse(canvas.ShowsNextStep);
+    });
+
+    [TestMethod]
+    public void The_size_of_the_next_line_shows_at_the_mouse() => Ui.Run(() =>
+    {
+        using var s = new Session();
+        var canvas = s.View.Annotations;
+        s.Drag(100, 100, 900, 600);
+        s.View.PointerMove(new(500, 400));
+        foreach (var (key, width) in new[] { (Key.R, 4.0), (Key.A, 4), (Key.L, 4), (Key.P, 4), (Key.H, 20) })
+            Assert.AreEqual((new Point(500.5, 400.5), width), (s.Press(key).View.Annotations.Brush!.Center, canvas.Brush!.Width), key.ToString());
+        foreach (var key in new[] { Key.H, Key.T, Key.N, Key.B }) Assert.IsNull(s.Press(key).View.Annotations.Brush, "no tool, text, steps and pixelate");
+
+        s.Press(Key.R);
+        for (int i = 0; i < 8; i++) s.View.Wheel(1);
+        Assert.AreEqual(12, canvas.Brush!.Width, "the wheel shows right away");
+        Assert.AreEqual(Cursors.None, s.View.Cursor, "the size is the pointer");
+        Ui.Settle();
+        var picture = Fake.Render(s.View, 2880, 1120);
+        bool IsInk(int x, int y) => (picture[x, y] & 0xFFFFFF) == (uint)(canvas.Color.R << 16 | canvas.Color.G << 8 | canvas.Color.B);
+        Assert.AreEqual((true, true, false, false), (IsInk(495, 400), IsInk(505, 400), IsInk(493, 400), IsInk(507, 400)), "as thick as the line");
+
+        s.Press(Key.H);
+        picture = Fake.Render(s.View, 2880, 1120);
+        Assert.AreEqual((true, false), (picture[477, 377] != picture[470, 370], picture[473, 377] != picture[470, 370]), "the highlighter's is a square, 52 wide");
+        s.Press(Key.R);
+
+        s.Drag(300, 300, 400, 380, release: false);
+        Assert.AreEqual((new Point(400.5, 380.5), 12.0, Cursors.None), (canvas.Brush!.Center, canvas.Brush.Width, s.View.Cursor), "the crosshair stays the same");
+        s.View.Wheel(1);
+        Assert.AreEqual(12, canvas.Brush!.Width, "like the box that's being drawn");
+        s.View.Wheel(-1);
+        s.View.PointerMove(new(1000, 380));
+        Assert.AreEqual((null, Cursors.Cross), (canvas.Brush, s.View.Cursor), "outside the selection");
+        s.Press(Key.Escape);
+        s.View.PointerMove(new(400, 380));
+        s.Drag(300, 300, 400, 380, release: false).Press(Key.Escape);
+        Assert.AreEqual((true, Cursors.None), (canvas.Brush != null, s.View.Cursor), "Esc drops the box, not the pointer");
+        s.Drag(300, 300, 400, 380);
+        Assert.IsNotNull(canvas.Brush);
+        Assert.AreEqual(1, canvas.Items.Count, "it isn't part of the picture");
+        foreach (var (x, y, where) in new[] { (100, 400, "the edge"), (50, 400, "outside") })
+        {
+            s.View.PointerMove(new(x, y));
+            Assert.IsNull(canvas.Brush, where);
+        }
+        s.View.PointerMove(new(500, 400));
+        Assert.IsNotNull(canvas.Brush);
+        s.Press(Key.C);
+        Assert.IsNull(canvas.Brush, "the color picker");
+
+        using var other = new Session();
+        other.Drag(1500, 300, 2300, 800).Press(Key.L);
+        other.View.PointerMove(new(2000, 600));
+        Assert.AreEqual(6, other.View.Annotations.Brush!.Width, "on a monitor at 150%");
+    });
+
+    [TestMethod]
+    public void Pixelate_has_one_size_and_the_normal_crosshair() => Ui.Run(() =>
+    {
+        using var s = new Session();
+        s.Drag(100, 100, 900, 600).Press(Key.B);
+        s.View.PointerMove(new(500, 400));
+        Assert.AreEqual((null, Cursors.Cross), (s.View.Annotations.Brush, s.View.Cursor));
+        s.View.Wheel(1);
+        Assert.AreEqual(4, s.View.Annotations.Size, "the next line doesn't get thicker either");
+        s.Drag(300, 300, 400, 380, release: false);
+        Assert.AreEqual((null, Cursors.Cross), (s.View.Annotations.Brush, s.View.Cursor));
     });
 
     [TestMethod]
@@ -495,6 +563,14 @@ public class OverlayTests
             s.View.UpdateLayout();
             s.View.Tips.Show(s.View.Actions.Buttons[2], beside: false);
             s.Snapshot("overlay-9-tiny", Left);
+        }
+        foreach (var (key, name) in new[] { (Key.R, "box"), (Key.H, "highlighter") })
+        {
+            using var s = new Session();
+            s.Drag(100, 70, 979, 689).Press(key).View.PointerMove(new(400, 300));
+            s.View.Annotations.Size = 10;
+            s.Snapshot($"overlay-13-size-{name}", Left);
+            s.Drag(400, 300, 620, 420, release: false).Snapshot($"overlay-14-drawing-{name}", Left);
         }
     });
 }

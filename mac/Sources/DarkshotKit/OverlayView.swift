@@ -228,6 +228,7 @@ final class OverlayView: NSView {
             area = Selection.adjust(areaAtPress, grip, dx: cursor.x - anchor.x, dy: cursor.y - anchor.y, limits: picture.bounds)
         case .draw:
             drawing.drag(cursor.center, straight: straight)
+            updateCursor()
             return
         default: break
         }
@@ -259,7 +260,7 @@ final class OverlayView: NSView {
         if mode == .ruler {
             tolerance = max(0, min(120, tolerance + direction * 4))
             refresh()
-        } else if area != nil {
+        } else if area != nil && drawing.tool != .pixelate { // its blocks have one size
             drawing.size += direction
         }
     }
@@ -306,7 +307,7 @@ final class OverlayView: NSView {
     func pressKey(code: UInt16 = 0, character: Character? = nil, _ mods: NSEvent.ModifierFlags = [], isRepeat: Bool = false) -> Bool {
         if code == 53 { // Esc
             if !palette.isHidden { palette.isHidden = true }
-            else if drag == .draw { drawing.cancelDraft(); drag = .none }
+            else if drag == .draw { drawing.cancelDraft(); drag = .none; refresh() }
             else { finish(.cancel) }
             return true
         }
@@ -464,8 +465,8 @@ final class OverlayView: NSView {
             cursorSetAt = Date()
         }
         if drawing.pointedStep != nil { (drag == .draw ? NSCursor.closedHand : .pointingHand).set(); return }
-        if drawing.showsNextStep { NSCursor.invisible.set(); return } // the next step is right there instead
-        guard mode == .screenshot, let area, drag != .select else { NSCursor.crosshair.set(); return }
+        if drawing.replacesCursor { NSCursor.invisible.set(); return }
+        guard mode == .screenshot, let area, drag != .select, drag != .draw else { NSCursor.crosshair.set(); return }
         let held = drag == .adjust ? grip : Selection.hitTest(area, cursor.center, reach: 7 * scale)
         switch held {
         case .left, .right: NSCursor.resizeLeftRight.set()

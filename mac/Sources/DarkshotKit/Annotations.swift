@@ -123,6 +123,8 @@ final class BoxAnnotation: TwoPointAnnotation {
 
 /// Freehand: the pen, and the see-through highlighter.
 final class StrokeAnnotation: Annotation {
+    static let highlighterOpacity: CGFloat = 0.42
+
     private var points: [CGPoint]
     private let color: RGB, width: CGFloat, isHighlighter: Bool
     private var box: CGRect
@@ -147,8 +149,9 @@ final class StrokeAnnotation: Annotation {
 
     override func draw(in c: CGContext) {
         if points.count == 1 {
-            c.setFillColor(color.cgColor)
-            c.fillEllipse(in: CGRect(x: points[0].x - width / 2, y: points[0].y - width / 2, width: width, height: width))
+            let dot = CGRect(x: points[0].x - width / 2, y: points[0].y - width / 2, width: width, height: width)
+            c.setFillColor(color.cgColor(alpha: isHighlighter ? Self.highlighterOpacity : 1))
+            if isHighlighter { c.fill(dot) } else { c.fillEllipse(in: dot) }
             return
         }
         let path = CGMutablePath()
@@ -159,7 +162,7 @@ final class StrokeAnnotation: Annotation {
             }
         }
         path.addLine(to: points[points.count - 1])
-        c.setStrokeColor(color.cgColor(alpha: isHighlighter ? 0.42 : 1))
+        c.setStrokeColor(color.cgColor(alpha: isHighlighter ? Self.highlighterOpacity : 1))
         c.setLineWidth(width)
         c.setLineCap(isHighlighter ? .butt : .round)
         c.setLineJoin(.round)
@@ -214,6 +217,46 @@ final class StepAnnotation: Annotation {
         let label = NSAttributedString(string: String(number), attributes: [.font: NSFont.systemFont(ofSize: size, weight: .bold), .foregroundColor: color.readableInk.nsColor])
         let box = label.size()
         label.draw(at: CGPoint(x: center.x - box.width / 2, y: center.y - box.height / 2))
+    }
+}
+
+/// The mouse pointer for tools that draw lines: a crosshair around a dot as thick as the line, like the brush in a paint
+/// app. The highlighter has flat ends, so its dot is a square. Never part of the picture.
+final class BrushTip: Annotation {
+    let center: CGPoint, width: CGFloat
+    private let color: RGB, isHighlighter: Bool, scale: CGFloat, isDrawing: Bool
+
+    init(center: CGPoint, width: CGFloat, color: RGB, isHighlighter: Bool, scale: CGFloat, isDrawing: Bool = false) {
+        (self.center, self.width, self.color, self.isHighlighter, self.scale, self.isDrawing) = (center, width, color, isHighlighter, scale, isDrawing)
+    }
+
+    /// The same crosshair while the button is down. The line is there instead of the dot.
+    func drawing(at p: CGPoint) -> BrushTip { BrushTip(center: p, width: width, color: color, isHighlighter: isHighlighter, scale: scale, isDrawing: true) }
+
+    private var dot: CGRect { CGRect(x: center.x - width / 2, y: center.y - width / 2, width: width, height: width) }
+    override var bounds: CGRect { dot.insetBy(dx: -14 * scale, dy: -14 * scale) }
+
+    override func draw(in c: CGContext) {
+        if !isDrawing {
+            c.setFillColor(color.cgColor(alpha: isHighlighter ? StrokeAnnotation.highlighterOpacity : 1))
+            if isHighlighter { c.fill(dot) } else { c.fillEllipse(in: dot) }
+        }
+        let shape = CGMutablePath()
+        for (x, y) in [(1, 0), (-1, 0), (0, 1), (0, -1)] as [(CGFloat, CGFloat)] { // outside the dot, so thin ones aren't covered
+            let from = width / 2 + 4 * scale, to = width / 2 + 12 * scale
+            shape.move(to: CGPoint(x: center.x + x * from, y: center.y + y * from))
+            shape.addLine(to: CGPoint(x: center.x + x * to, y: center.y + y * to))
+        }
+        c.setLineCap(.square)
+        c.setLineWidth(3 * scale)
+        c.setStrokeColor(CGColor(gray: 0, alpha: 0.65)) // dark around light shows on anything
+        c.addPath(shape)
+        c.strokePath()
+        c.setLineCap(.butt)
+        c.setLineWidth(scale)
+        c.setStrokeColor(CGColor(gray: 1, alpha: 1))
+        c.addPath(shape)
+        c.strokePath()
     }
 }
 

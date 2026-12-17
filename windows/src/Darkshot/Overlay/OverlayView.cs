@@ -210,6 +210,7 @@ public sealed class OverlayView : Canvas
                 break;
             case Drag.Draw:
                 _annotations.PointerMove(Center(_cursor), keys.HasFlag(ModifierKeys.Shift));
+                UpdateCursor();
                 return;
         }
         Refresh();
@@ -245,7 +246,7 @@ public sealed class OverlayView : Canvas
     internal void Wheel(int direction)
     {
         if (Mode == OverlayMode.Ruler) { _tolerance = Math.Clamp(_tolerance + direction * 4, 0, 120); Refresh(); }
-        else if (Area != null) _annotations.Size += direction;
+        else if (Area != null && _annotations.Tool != Tool.Pixelate) _annotations.Size += direction; // its blocks have one size
     }
 
     /// <summary>Right click: erase a numbered step. Anywhere else it's a step back.</summary>
@@ -279,7 +280,7 @@ public sealed class OverlayView : Canvas
         if (key == Key.Escape)
         {
             if (_paletteFrame.Visibility == Visibility.Visible) TogglePalette(false);
-            else if (_drag == Drag.Draw) { _annotations.CancelDraft(); _drag = Drag.None; }
+            else if (_drag == Drag.Draw) { _annotations.CancelDraft(); _drag = Drag.None; Refresh(); }
             else Finish(OverlayAction.Cancel);
             return true;
         }
@@ -468,8 +469,8 @@ public sealed class OverlayView : Canvas
     private void UpdateCursor()
     {
         if (_annotations.PointedStep != null) { Cursor = Cursors.Hand; return; }
-        if (_annotations.ShowsNextStep) { Cursor = Cursors.None; return; } // the next step is right there instead
-        if (Mode != OverlayMode.Screenshot || Area is not { } area || _drag == Drag.Select) { Cursor = Cursors.Cross; return; }
+        if (_annotations.ReplacesCursor) { Cursor = Cursors.None; return; }
+        if (Mode != OverlayMode.Screenshot || Area is not { } area || _drag is Drag.Select or Drag.Draw) { Cursor = Cursors.Cross; return; }
         var grip = _drag == Drag.Adjust ? _grip : Selection.HitTest(area, Center(_cursor), 7 * ScaleAt(Center(_cursor)));
         Cursor = grip switch
         {

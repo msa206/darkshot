@@ -22,6 +22,7 @@ public sealed class AnnotationCanvas : Canvas
     private readonly Stack<State> _past = new(), _future = new();
     private readonly Layer _layer = new();
     private Annotation? _draft;
+    private BrushTip? _aim; // the mouse pointer while drawing
     private Grid? _editorFrame;
     private TextBox? _editor;
     private Color _ink, _marker = Color.FromRgb(0xFF, 0xE0, 0x00);
@@ -107,7 +108,7 @@ public sealed class AnnotationCanvas : Canvas
     private double MarkerWidth => (Size * 4 + 4) * UiScale;
     private double TextSize => (10 + Size * 2.5) * UiScale;
     private double StepRadius => (8 + Size * 1.5) * UiScale;
-    private int BlockSize => (int)Math.Round((6 + Size * 2) * UiScale);
+    private int BlockSize => (int)Math.Round(14 * UiScale); // always the same, it has nothing to do with the line
 
     public void PointerDown(Point p)
     {
@@ -139,14 +140,20 @@ public sealed class AnnotationCanvas : Canvas
             Tool.Pixelate => new PixelateAnnotation(_picture, p, BlockSize),
             _ => null,
         };
+        _aim = BrushAt(p)?.DrawingAt(p);
         ShowDraft();
     }
 
     public void PointerMove(Point p, bool straight)
     {
         if (_held != null) { MoveHeld(p); return; }
-        if (_draft == null) return;
+        if (_draft == null)
+        {
+            if (Pointer != null) Pointer = p; // Esc dropped the drawing, and the button is still down
+            return;
+        }
         _draft.DragTo(p, straight);
+        _aim = _aim?.DrawingAt(p);
         ShowDraft();
     }
 
@@ -229,19 +236,32 @@ public sealed class AnnotationCanvas : Canvas
         Changed?.Invoke();
     }
 
-    /// <summary>What's being drawn, or else the step that a click would place.</summary>
+    /// <summary>What's being drawn, or else the step that a click would place, or how thick the next line is.</summary>
     private void ShowDraft()
     {
-        var preview = ShowsNextStep ? new StepAnnotation(Pointer!.Value, NextNumber, Color, StepRadius) : null;
-        _layer.ShowDraft(_draft ?? preview, _draft == null ? 0.65 : 1);
+        if (ShowsNextStep) _layer.ShowDraft(0.65, new StepAnnotation(Pointer!.Value, NextNumber, Color, StepRadius));
+        else _layer.ShowDraft(1, _draft, Brush);
     }
+
+    /// <summary>The crosshair at the mouse, around a dot as thick as the next line. Not outside the part that shows drawings.</summary>
+    internal BrushTip? Brush => _draft == null ? Pointer is { } p ? BrushAt(p) : null : _aim is { } aim && Limits.Contains(aim.Center) ? aim : null;
+
+    private BrushTip? BrushAt(Point p) => Tool switch
+    {
+        Tool.Arrow or Tool.Box or Tool.Line or Tool.Pen => new(p, LineWidth, Color, false, UiScale),
+        Tool.Highlighter => new(p, MarkerWidth, Color, true, UiScale),
+        _ => null,
+    };
 
     // ---- Numbered steps ----
 
     /// <summary>The placed step under the mouse, or the one being dragged. Other tools draw over steps instead.</summary>
     public StepAnnotation? PointedStep => _held ?? (Pointer is { } p ? StepAt(p) : null);
 
-    /// <summary>True while the next step follows the mouse. It's the mouse pointer then.</summary>
+    /// <summary>True while the canvas draws the mouse pointer itself, as the next step or the next line's thickness.</summary>
+    public bool ReplacesCursor => ShowsNextStep || Brush != null;
+
+    /// <summary>True while the next step follows the mouse.</summary>
     public bool ShowsNextStep => Tool == Tool.Step && Pointer != null && PointedStep == null;
 
     /// <summary>The typed number, or else the first one that's free after the last step placed.</summary>
@@ -260,6 +280,9 @@ public sealed class AnnotationCanvas : Canvas
     private StepAnnotation? StepAt(Point p) =>
         Tool is Tool.None or Tool.Step ? _items.OfType<StepAnnotation>().LastOrDefault(s => s.Contains(p)) : null;
 
+    /// <summary>The part that shows drawings.</summary>
+    private Rect Limits => Clip?.Bounds ?? new Rect(0, 0, _picture.Width, _picture.Height);
+
     private void MoveHeld(Point p)
     {
         var by = p - _heldAt;
@@ -268,7 +291,7 @@ public sealed class AnnotationCanvas : Canvas
             if (by.Length < 3 * UiScale) return; // a click that slipped a little
             Remember();
         }
-        var limits = Clip?.Bounds ?? new Rect(0, 0, _picture.Width, _picture.Height);
+        var limits = Limits;
         var to = _heldBefore!.Center + by;
         var moved = _heldBefore.MovedTo(new(Math.Clamp(to.X, limits.Left, limits.Right), Math.Clamp(to.Y, limits.Top, limits.Bottom)));
         _items[_items.IndexOf(_held!)] = moved;
@@ -403,11 +426,11 @@ public sealed class AnnotationCanvas : Canvas
             TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale); // the same as in the saved file
         }
 
-        public void ShowDraft(Annotation? draft, double opacity)
+        public void ShowDraft(double opacity, params Annotation?[] drafts)
         {
             _draft.Opacity = opacity;
             using var dc = _draft.RenderOpen();
-            draft?.Draw(dc);
+            foreach (var draft in drafts) draft?.Draw(dc);
         }
 
         /// <summary>Redraws only what's different from the last time.</summary>

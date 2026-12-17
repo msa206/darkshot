@@ -69,6 +69,10 @@ final class Drawing {
     private(set) var draft: Annotation?
     /// The step that a click would place. Shown faded, and never part of the picture.
     private(set) var preview: StepAnnotation?
+    /// The crosshair at the mouse, around a dot as thick as the next line. Not outside the part that shows drawings.
+    private(set) var brush: BrushTip?
+    /// The mouse pointer while drawing.
+    private var aim: BrushTip?
     private var past: [State] = [], future: [State] = []
     private var held: Held?
     private var typed: Typed?
@@ -105,6 +109,8 @@ final class Drawing {
     /// Steps can't be dragged out of this part, or out of the picture when it's nil.
     var limits: CGRect?
 
+    private var area: CGRect { limits ?? picture.bounds.cgRect }
+
     /// The highlighter remembers its own color, because red ink and a yellow marker is what people want.
     var color: RGB {
         get { tool == .highlighter ? marker : ink }
@@ -124,6 +130,9 @@ final class Drawing {
         }
     }
 
+    private var lineWidth: CGFloat { CGFloat(size) * scale }
+    private var markerWidth: CGFloat { (CGFloat(size) * 4 + 4) * scale }
+    private var blockSize: Int { Int((14 * scale).rounded()) } // always the same, it has nothing to do with the line
     var textSize: CGFloat { (10 + CGFloat(size) * 2.5) * scale }
 
     func toggle(_ other: Tool) { tool = tool == other ? nil : other }
@@ -136,7 +145,7 @@ final class Drawing {
             updatePreview()
             return
         }
-        let line = CGFloat(size) * scale
+        let line = lineWidth
         switch tool {
         case .step:
             let step = nextStep(at: p)
@@ -147,18 +156,25 @@ final class Drawing {
         case .box: draft = BoxAnnotation(start: p, color: color, width: line)
         case .line: draft = LineAnnotation(start: p, color: color, width: line)
         case .pen: draft = StrokeAnnotation(start: p, color: color, width: line, isHighlighter: false)
-        case .highlighter: draft = StrokeAnnotation(start: p, color: color, width: (CGFloat(size) * 4 + 4) * scale, isHighlighter: true)
-        case .pixelate: draft = PixelateAnnotation(picture: picture, start: p, block: Int(((6 + CGFloat(size) * 2) * scale).rounded()))
+        case .highlighter: draft = StrokeAnnotation(start: p, color: color, width: markerWidth, isHighlighter: true)
+        case .pixelate: draft = PixelateAnnotation(picture: picture, start: p, block: blockSize)
         case .text, nil: break // typing needs a text field, so the view does that
         }
+        aim = nextBrush(at: p)?.drawing(at: p)
+        updatePreview()
     }
 
     func drag(_ p: CGPoint, straight: Bool) {
         if held != nil { moveHeld(to: p); return }
-        guard let draft else { return }
+        guard let draft else {
+            if pointer != nil { pointer = p } // Esc dropped the drawing, and the button is still down
+            return
+        }
         onRedraw(draft.bounds)
         draft.drag(to: p, straight: straight)
         onRedraw(draft.bounds)
+        aim = aim?.drawing(at: p)
+        updatePreview()
     }
 
     func release(_ p: CGPoint, straight: Bool) {
@@ -185,6 +201,7 @@ final class Drawing {
         guard let dropped = draft else { return false }
         draft = nil
         onRedraw(dropped.bounds)
+        updatePreview()
         return true
     }
 
@@ -238,7 +255,10 @@ final class Drawing {
     /// The placed step under the mouse, or the one being dragged. Other tools draw over steps instead.
     var pointedStep: StepAnnotation? { held?.now ?? pointer.flatMap { step(at: $0) } }
 
-    /// True while the next step follows the mouse. It's the mouse pointer then.
+    /// True while the canvas draws the mouse pointer itself, as the next step or the next line's thickness.
+    var replacesCursor: Bool { showsNextStep || brush != nil }
+
+    /// True while the next step follows the mouse.
     var showsNextStep: Bool { preview != nil }
 
     /// The typed number, or else the first one that's free after the last step placed.
@@ -258,7 +278,20 @@ final class Drawing {
         tool == nil || tool == .step ? steps.last { $0.contains(p) } : nil
     }
 
+    private func nextBrush(at p: CGPoint) -> BrushTip? {
+        switch tool {
+        case .arrow, .box, .line, .pen: BrushTip(center: p, width: lineWidth, color: color, isHighlighter: false, scale: scale)
+        case .highlighter: BrushTip(center: p, width: markerWidth, color: color, isHighlighter: true, scale: scale)
+        case .text, .step, .pixelate, nil: nil
+        }
+    }
+
     private func updatePreview() {
+        let old = brush
+        if draft == nil { brush = pointer.flatMap { nextBrush(at: $0) } } else { brush = aim.flatMap { area.contains($0.center) ? $0 : nil } }
+        if let old { onRedraw(old.bounds) }
+        if let brush { onRedraw(brush.bounds) }
+
         let before = preview
         if tool == .step, let pointer, pointedStep == nil { preview = nextStep(at: pointer) } else { preview = nil }
         if let before { onRedraw(before.bounds) }
@@ -272,7 +305,7 @@ final class Drawing {
             if hypot(dx, dy) < 3 * scale { return } // a click that slipped a little
             remember()
         }
-        let area = limits ?? picture.bounds.cgRect, center = held.before.center
+        let center = held.before.center
         let moved = held.before.moved(to: CGPoint(x: min(max(center.x + dx, area.minX), area.maxX), y: min(max(center.y + dy, area.minY), area.maxY)))
         self.held?.now = moved
         show(items.map { item -> Annotation in item === held.now ? moved : item })

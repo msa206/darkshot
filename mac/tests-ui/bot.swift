@@ -212,6 +212,18 @@ press("5"); click(600, 300); move(440, 400); press("2"); press("5"); move(680, 3
 shot("07-steps-typed-5-and-25")
 press("c"); move(690, 300); shot("07-steps-color-picker"); press("c")
 check("C goes back", isOpen(overlay))
+
+// The size at the mouse
+func turnWheel(_ lines: Int32) { CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap); wait(0.1) }
+func isRed(_ now: NSBitmapImageRep?, _ x: Int, _ y: Int) -> Bool { now?.colorAt(x: x, y: y).map { $0.redComponent > 0.7 && $0.greenComponent < 0.5 && $0.blueComponent < 0.5 } ?? false }
+press("r"); move(600, 300)
+let thin = shot("07-size-4")
+check("the size shows at the mouse", isRed(thin, 600, 300) && !isRed(thin, 606, 300))
+for _ in 0..<12 { turnWheel(1) }
+var thick = shot("07-size-after-wheel")
+if !isRed(thick, 606, 300) { for _ in 0..<24 { turnWheel(-1) }; thick = shot("07-size-after-wheel") } // the wheel may be set to turn the other way
+check("the wheel changes it", isRed(thick, 606, 300))
+press("h"); move(601, 300); shot("07-size-highlighter")
 press(esc); wait(0.4)
 
 // Save, cancel

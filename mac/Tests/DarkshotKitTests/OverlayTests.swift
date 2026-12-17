@@ -288,6 +288,70 @@ final class OverlayTests: XCTestCase {
         XCTAssertNil(drawing.preview, "not when the mouse is on another screen")
     }
 
+    func testTheSizeOfTheNextLineShowsAtTheMouse() {
+        let s = Session(), drawing = s.view.drawing
+        s.view.setHasMouse(true, at: CGPoint(x: 100, y: 100))
+        s.drag(100, 100, 900, 600)
+        s.view.move(to: CGPoint(x: 500, y: 400), straight: false)
+        for (key, width) in [("r", 4), ("a", 4), ("l", 4), ("p", 4), ("h", 20)] as [(Character, CGFloat)] {
+            s.key(key)
+            XCTAssertEqual(drawing.brush?.center, CGPoint(x: 500.5, y: 400.5))
+            XCTAssertEqual(drawing.brush?.width, width, "\(key)")
+        }
+        for key in ["h", "t", "n", "b"] as [Character] { // no tool, text, steps and pixelate
+            s.key(key)
+            XCTAssertNil(drawing.brush)
+        }
+
+        s.key("r")
+        for _ in 0..<8 { s.view.turnWheel(1) }
+        XCTAssertEqual(drawing.brush?.width, 12, "the wheel shows right away")
+        XCTAssertTrue(drawing.replacesCursor)
+
+        s.view.press(at: CGPoint(x: 300, y: 300))
+        s.view.move(to: CGPoint(x: 400, y: 380), straight: false)
+        XCTAssertEqual(drawing.brush?.center, CGPoint(x: 400.5, y: 380.5))
+        s.view.turnWheel(1)
+        XCTAssertEqual(drawing.brush?.width, 12, "the crosshair stays the same, like the box that's being drawn")
+        s.view.turnWheel(-1)
+        s.view.move(to: CGPoint(x: 1000, y: 380), straight: false)
+        XCTAssertNil(drawing.brush, "outside the selection")
+        s.view.move(to: CGPoint(x: 400, y: 380), straight: false)
+        s.view.release(at: CGPoint(x: 400, y: 380), straight: false)
+        XCTAssertNotNil(drawing.brush)
+        XCTAssertEqual(drawing.items.count, 1, "it isn't part of the picture")
+        for (x, y) in [(100, 400), (50, 400)] as [(CGFloat, CGFloat)] { // the edge, outside
+            s.view.move(to: CGPoint(x: x, y: y), straight: false)
+            XCTAssertNil(drawing.brush)
+        }
+        s.view.move(to: CGPoint(x: 500, y: 400), straight: false)
+        XCTAssertNotNil(drawing.brush)
+        s.key("c")
+        XCTAssertNil(drawing.brush, "not in the color picker")
+        s.key("c")
+        s.view.setHasMouse(false)
+        XCTAssertNil(drawing.brush, "not when the mouse is on another screen")
+
+        let retina = Session(scale: 2)
+        retina.view.setHasMouse(true, at: CGPoint(x: 100, y: 100))
+        retina.drag(100, 100, 900, 600).key("l")
+        retina.view.move(to: CGPoint(x: 500, y: 400), straight: false)
+        XCTAssertEqual(retina.view.drawing.brush?.width, 8)
+    }
+
+    func testPixelateHasOneSizeAndTheNormalCrosshair() {
+        let s = Session(), drawing = s.view.drawing
+        s.view.setHasMouse(true, at: CGPoint(x: 100, y: 100))
+        s.drag(100, 100, 900, 600).key("b")
+        s.view.move(to: CGPoint(x: 500, y: 400), straight: false)
+        XCTAssertFalse(drawing.replacesCursor)
+        s.view.turnWheel(1)
+        XCTAssertEqual(drawing.size, 4, "the next line doesn't get thicker either")
+        s.view.press(at: CGPoint(x: 300, y: 300))
+        s.view.move(to: CGPoint(x: 400, y: 380), straight: false)
+        XCTAssertFalse(drawing.replacesCursor)
+    }
+
     func testRightClickStepsBackOneThingAtATime() {
         let s = Session()
         s.drag(100, 100, 900, 600).key("a")

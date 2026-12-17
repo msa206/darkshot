@@ -112,7 +112,7 @@ private final class DrawingTile: OverlayLayerView {
     func redraw(_ area: CGRect) {
         let hit = area.intersection(part)
         guard !hit.isEmpty else { return }
-        let drafts: [Annotation?] = [drawing.draft, drawing.preview]
+        let drafts: [Annotation?] = [drawing.draft, drawing.preview, drawing.brush]
         isHidden = !(drawing.items + drafts.compactMap { $0 }).contains { $0.bounds.intersects(part) }
         setNeedsDisplay(CGRect(x: hit.minX / scale, y: (hit.minY - part.minY) / scale, width: hit.width / scale, height: hit.height / scale).insetBy(dx: -2, dy: -2))
     }
@@ -125,6 +125,7 @@ private final class DrawingTile: OverlayLayerView {
         let dirty = CGRect(x: dirtyRect.minX * scale, y: dirtyRect.minY * scale + part.minY, width: dirtyRect.width * scale, height: dirtyRect.height * scale)
         for item in drawing.items where item.bounds.intersects(dirty) { item.draw(in: context) }
         drawing.draft?.draw(in: context)
+        drawing.brush?.draw(in: context)
         if let preview = drawing.preview {
             context.setAlpha(0.65)
             context.beginTransparencyLayer(auxiliaryInfo: nil) // fades it as a whole

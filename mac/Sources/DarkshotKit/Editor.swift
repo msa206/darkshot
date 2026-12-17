@@ -201,16 +201,20 @@ private final class PageView: NSView {
         if canvas.isTyping { canvas.commitTyping(); return }
         onTakeKeyboard()
         if drawing.tool == .text { canvas.startTyping(at: pixel(event)) } else { drawing.press(pixel(event)) }
+        resetCursor()
+        if !canvas.isTyping { cursor.set() } // the cursor areas wait until the button is up
     }
 
     override func mouseDragged(with event: NSEvent) {
         autoscroll(with: event)
         drawing.drag(pixel(event), straight: event.modifierFlags.contains(.shift))
+        if !canvas.isTyping { cursor.set() }
     }
 
     override func mouseUp(with event: NSEvent) {
         drawing.release(pixel(event), straight: event.modifierFlags.contains(.shift))
         point(at: pixel(event))
+        resetCursor()
     }
 
     override func mouseMoved(with event: NSEvent) { point(at: pixel(event)) }
@@ -229,7 +233,7 @@ private final class PageView: NSView {
 
     private var cursor: NSCursor {
         if drawing.pointedStep != nil { return .pointingHand }
-        if drawing.showsNextStep { return .invisible } // the next step is right there instead
+        if drawing.replacesCursor { return .invisible }
         return drawing.tool == nil ? .arrow : drawing.tool == .text ? .iBeam : .crosshair
     }
 

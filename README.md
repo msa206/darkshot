@@ -31,7 +31,7 @@ All of these can be changed in Settings.
 | `N`, then type a number | Continue the steps from that number. Point at a step first to change that one |
 | Drag a step | Move it |
 | Right-click a step, or point at it and press `Delete` | Erase it. The steps after it move up |
-| Scroll wheel | Thinner or thicker |
+| Scroll wheel | Thinner or thicker. The dot at the mouse is as thick as the line |
 | `Shift` while drawing | Straight lines and squares |
 | `Ctrl Z`, `Ctrl Y` / `⌘ Z`, `⇧ ⌘ Z` | Undo, redo |
 | Arrow keys | Move the selection. With `Shift` resize it, with `Ctrl` / `⌘` go 10 pixels at a time |

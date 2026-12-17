@@ -75,7 +75,9 @@ public sealed class EditorWindow : Window
         _page.MouseLeftButtonDown += OnPress;
         _page.MouseMove += (_, e) =>
         {
-            if (_page.IsMouseCaptured) _annotations.PointerMove(e.GetPosition(_page), ShiftHeld); else Point(e.GetPosition(_page));
+            if (!_page.IsMouseCaptured) { Point(e.GetPosition(_page)); return; }
+            _annotations.PointerMove(e.GetPosition(_page), ShiftHeld);
+            UpdateCursor();
         };
         _page.MouseLeave += (_, _) => Point(null);
         _page.MouseRightButtonUp += (_, e) => { Point(e.GetPosition(_page)); _annotations.EraseStep(); };
@@ -146,6 +148,7 @@ public sealed class EditorWindow : Window
         _page.CaptureMouse();
         _annotations.PointerDown(e.GetPosition(_page));
         if (_annotations.IsTyping) _page.ReleaseMouseCapture();
+        UpdateCursor();
         e.Handled = true;
 
         static bool IsInTextBox(DependencyObject? d)
@@ -163,7 +166,8 @@ public sealed class EditorWindow : Window
         if (e.Key == Key.Escape)
         {
             if (_paletteFrame.Visibility == Visibility.Visible) TogglePalette(false);
-            else if (!_annotations.CancelDraft()) Close();
+            else if (_annotations.CancelDraft()) UpdateCursor();
+            else Close();
             e.Handled = true;
         }
         else if (Shortcuts.ActionFor(e.Key, mods) is { } action) { Choose(action); e.Handled = true; }
@@ -188,7 +192,7 @@ public sealed class EditorWindow : Window
     private void UpdateCursor() => _page.Cursor = _annotations.Tool switch
     {
         _ when _annotations.PointedStep != null => Cursors.Hand,
-        _ when _annotations.ShowsNextStep => Cursors.None, // the next step is right there instead
+        _ when _annotations.ReplacesCursor => Cursors.None,
         Tool.None => Cursors.Arrow,
         Tool.Text => Cursors.IBeam,
         _ => Cursors.Cross,

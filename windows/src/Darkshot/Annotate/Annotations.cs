@@ -115,6 +115,8 @@ public sealed class BoxAnnotation(Point start, Color color, double width) : TwoP
 /// <summary>Freehand: the pen, and the see-through highlighter.</summary>
 public sealed class StrokeAnnotation : Annotation
 {
+    public const double HighlighterOpacity = 0.42;
+
     private readonly List<Point> _points;
     private readonly Pen _pen;
 
@@ -122,7 +124,7 @@ public sealed class StrokeAnnotation : Annotation
 
     public static StrokeAnnotation Pen(Point start, Color color, double width) => new(start, Stroke(Solid(color), width));
     public static StrokeAnnotation Highlighter(Point start, Color color, double width) =>
-        new(start, Stroke(Solid(color, 0.42), width, PenLineCap.Flat));
+        new(start, Stroke(Solid(color, HighlighterOpacity), width, PenLineCap.Flat));
 
     public override bool IsEmpty => _points.Count < 2 && _pen.StartLineCap == PenLineCap.Flat;
 
@@ -142,7 +144,9 @@ public sealed class StrokeAnnotation : Annotation
     {
         if (_points.Count == 1)
         {
-            dc.DrawEllipse(_pen.Brush, null, _points[0], _pen.Thickness / 2, _pen.Thickness / 2);
+            double half = _pen.Thickness / 2;
+            if (_pen.StartLineCap == PenLineCap.Flat) dc.DrawRectangle(_pen.Brush, null, new Rect(_points[0].X - half, _points[0].Y - half, half * 2, half * 2));
+            else dc.DrawEllipse(_pen.Brush, null, _points[0], half, half);
             return;
         }
         var path = new StreamGeometry();
@@ -185,6 +189,35 @@ public sealed class StepAnnotation(Point center, int number, Color color, double
         var label = new FormattedText(number.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight, TextAnnotation.Face, radius * (number < 10 ? 1.25 : number < 100 ? 1.05 : 0.8), Solid(ink), 1);
         dc.DrawText(label, new Point(center.X - label.Width / 2, center.Y - label.Height / 2));
+    }
+}
+
+/// <summary>
+/// The mouse pointer for tools that draw lines: a crosshair around a dot as thick as the line, like the brush in a paint
+/// app. The highlighter has flat ends, so its dot is a square. Never part of the picture.
+/// </summary>
+public sealed class BrushTip(Point center, double width, Color color, bool isHighlighter, double scale, bool isDrawing = false) : Annotation
+{
+    public Point Center => center;
+    public double Width => width;
+
+    /// <summary>The same crosshair while the button is down. The line is there instead of the dot.</summary>
+    public BrushTip DrawingAt(Point p) => new(p, width, color, isHighlighter, scale, true);
+
+    public override void Draw(DrawingContext dc)
+    {
+        double half = width / 2;
+        if (!isDrawing)
+        {
+            if (isHighlighter) dc.DrawRectangle(Solid(color, StrokeAnnotation.HighlighterOpacity), null, new Rect(center.X - half, center.Y - half, width, width));
+            else dc.DrawEllipse(Solid(color), null, center, half, half);
+        }
+        var shape = new GeometryGroup();
+        foreach (var arm in (Vector[])[new(1, 0), new(-1, 0), new(0, 1), new(0, -1)]) // outside the dot, so thin ones aren't covered
+            shape.Children.Add(new LineGeometry(center + arm * (half + 4 * scale), center + arm * (half + 12 * scale)));
+        shape.Freeze();
+        dc.DrawGeometry(null, Stroke(Solid(Colors.Black, 0.65), 3 * scale, PenLineCap.Square), shape); // dark around light shows on anything
+        dc.DrawGeometry(null, Stroke(Solid(Colors.White), scale, PenLineCap.Flat), shape);
     }
 }
 
