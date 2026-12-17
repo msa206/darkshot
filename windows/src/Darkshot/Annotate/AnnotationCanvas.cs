@@ -14,14 +14,22 @@ public sealed class AnnotationCanvas : Canvas
 {
     public const int MinSize = 1, MaxSize = 20;
 
+    /// <summary>Everything undo brings back.</summary>
+    private sealed record State(Annotation[] Items, int? TypedNext);
+
     private readonly PixelBuffer _picture;
     private readonly List<Annotation> _items = [];
-    private readonly Stack<Annotation> _undone = new();
+    private readonly Stack<State> _past = new(), _future = new();
     private readonly Layer _layer = new();
     private Annotation? _draft;
     private Grid? _editorFrame;
     private TextBox? _editor;
     private Color _ink, _marker = Color.FromRgb(0xFF, 0xE0, 0x00);
+
+    private StepAnnotation? _held, _heldBefore; // the step being dragged, where it is now and where it was
+    private Point _heldAt;
+    private int? _typedNext; // the number typed for the next step, until it's placed
+    private (StepAnnotation? Before, StepAnnotation? Now, int Number, long Time)? _typed; // the last digit, in case more follow
 
     public AnnotationCanvas(PixelBuffer picture, Color color)
     {
@@ -36,8 +44,8 @@ public sealed class AnnotationCanvas : Canvas
     public event Action? TextClosed;
 
     public IReadOnlyList<Annotation> Items => _items;
-    public bool CanUndo => _items.Count > 0;
-    public bool CanRedo => _undone.Count > 0;
+    public bool CanUndo => _past.Count > 0;
+    public bool CanRedo => _future.Count > 0;
     public bool IsTyping => _editor != null;
 
     /// <summary>The monitor's scaling, so a "4" looks the same on every monitor.</summary>
@@ -51,7 +59,20 @@ public sealed class AnnotationCanvas : Canvas
             if (field == value) return;
             CommitText();
             field = value;
+            ShowDraft();
             Changed?.Invoke();
+        }
+    }
+
+    /// <summary>Where the mouse is, or null when a click wouldn't land on the picture. The owner keeps this up to date.</summary>
+    public Point? Pointer
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            ShowDraft();
         }
     }
 
@@ -63,6 +84,7 @@ public sealed class AnnotationCanvas : Canvas
         {
             if (Tool == Tool.Highlighter) _marker = value; else _ink = value;
             StyleEditor();
+            ShowDraft();
             Changed?.Invoke();
         }
     }
@@ -76,6 +98,7 @@ public sealed class AnnotationCanvas : Canvas
             if (field == value) return;
             field = value;
             StyleEditor();
+            ShowDraft();
             Changed?.Invoke();
         }
     } = 4;
@@ -89,11 +112,22 @@ public sealed class AnnotationCanvas : Canvas
     public void PointerDown(Point p)
     {
         if (IsTyping) { CommitText(); return; } // the first click outside only finishes the text
+        if (StepAt(p) is { } step)
+        {
+            (_held, _heldBefore, _heldAt) = (step, step, p);
+            ShowDraft();
+            return;
+        }
 
         switch (Tool)
         {
             case Tool.Text: OpenEditor(p); return;
-            case Tool.Step: Add(new StepAnnotation(p, _items.OfType<StepAnnotation>().Count() + 1, Color, StepRadius)); return;
+            case Tool.Step:
+                Remember();
+                _items.Add(new StepAnnotation(p, NextNumber, Color, StepRadius));
+                _typedNext = null;
+                ShowItems();
+                return;
         }
         _draft = Tool switch
         {
@@ -105,55 +139,189 @@ public sealed class AnnotationCanvas : Canvas
             Tool.Pixelate => new PixelateAnnotation(_picture, p, BlockSize),
             _ => null,
         };
-        _layer.Draft = _draft;
+        ShowDraft();
     }
 
     public void PointerMove(Point p, bool straight)
     {
+        if (_held != null) { MoveHeld(p); return; }
         if (_draft == null) return;
         _draft.DragTo(p, straight);
-        _layer.Draft = _draft;
+        ShowDraft();
     }
 
     public void PointerUp(Point p, bool straight)
     {
+        if (_held != null)
+        {
+            MoveHeld(p);
+            _held = null;
+            ShowDraft();
+            return;
+        }
         if (_draft is not { } draft) return;
         draft.DragTo(p, straight);
         CancelDraft();
         if (!draft.IsEmpty) Add(draft);
     }
 
+    /// <summary>Drops what's being drawn, or puts the step being dragged back.</summary>
     public bool CancelDraft()
     {
+        if (_held != null)
+        {
+            bool moved = _held != _heldBefore;
+            _held = null;
+            if (moved) Restore(_past.Pop()); else ShowDraft();
+            return true;
+        }
         if (_draft == null) return false;
         _draft = null;
-        _layer.Draft = null;
+        ShowDraft();
         return true;
     }
 
     private void Add(Annotation item)
     {
+        Remember();
         _items.Add(item);
-        _undone.Clear();
-        _layer.Push(item);
-        Changed?.Invoke();
+        ShowItems();
+    }
+
+    // ---- Undo ----
+
+    private State Now => new([.. _items], _typedNext);
+
+    /// <summary>Call this before changing the items.</summary>
+    private void Remember()
+    {
+        _past.Push(Now);
+        _future.Clear();
+        _typed = null;
+    }
+
+    private void Restore(State state)
+    {
+        _items.Clear();
+        _items.AddRange(state.Items);
+        (_typedNext, _typed, _held) = (state.TypedNext, null, null);
+        ShowItems();
     }
 
     public void Undo()
     {
-        if (_items.Count == 0) return;
-        _undone.Push(_items[^1]);
-        _items.RemoveAt(_items.Count - 1);
-        _layer.Pop();
-        Changed?.Invoke();
+        if (!_past.TryPop(out var state)) return;
+        _future.Push(Now);
+        Restore(state);
     }
 
     public void Redo()
     {
-        if (!_undone.TryPop(out var item)) return;
-        _items.Add(item);
-        _layer.Push(item);
+        if (!_future.TryPop(out var state)) return;
+        _past.Push(Now);
+        Restore(state);
+    }
+
+    private void ShowItems()
+    {
+        _layer.Show(_items);
+        ShowDraft();
         Changed?.Invoke();
+    }
+
+    /// <summary>What's being drawn, or else the step that a click would place.</summary>
+    private void ShowDraft()
+    {
+        var preview = ShowsNextStep ? new StepAnnotation(Pointer!.Value, NextNumber, Color, StepRadius) : null;
+        _layer.ShowDraft(_draft ?? preview, _draft == null ? 0.65 : 1);
+    }
+
+    // ---- Numbered steps ----
+
+    /// <summary>The placed step under the mouse, or the one being dragged. Other tools draw over steps instead.</summary>
+    public StepAnnotation? PointedStep => _held ?? (Pointer is { } p ? StepAt(p) : null);
+
+    /// <summary>True while the next step follows the mouse. It's the mouse pointer then.</summary>
+    public bool ShowsNextStep => Tool == Tool.Step && Pointer != null && PointedStep == null;
+
+    /// <summary>The typed number, or else the first one that's free after the last step placed.</summary>
+    internal int NextNumber
+    {
+        get
+        {
+            if (_typedNext is { } typed) return typed;
+            var taken = _items.OfType<StepAnnotation>().Select(s => s.Number).ToList();
+            int next = taken.LastOrDefault() + 1;
+            while (taken.Contains(next)) next++;
+            return next;
+        }
+    }
+
+    private StepAnnotation? StepAt(Point p) =>
+        Tool is Tool.None or Tool.Step ? _items.OfType<StepAnnotation>().LastOrDefault(s => s.Contains(p)) : null;
+
+    private void MoveHeld(Point p)
+    {
+        var by = p - _heldAt;
+        if (_held == _heldBefore)
+        {
+            if (by.Length < 3 * UiScale) return; // a click that slipped a little
+            Remember();
+        }
+        var limits = Clip?.Bounds ?? new Rect(0, 0, _picture.Width, _picture.Height);
+        var to = _heldBefore!.Center + by;
+        var moved = _heldBefore.MovedTo(new(Math.Clamp(to.X, limits.Left, limits.Right), Math.Clamp(to.Y, limits.Top, limits.Bottom)));
+        _items[_items.IndexOf(_held!)] = moved;
+        _held = moved;
+        ShowItems();
+    }
+
+    /// <summary>
+    /// Removes the step under the mouse. The ones that count on from it move up, so 1 2 3 4 without the 2 is 1 2 3.
+    /// Numbers after a gap stay as they are, because that gap was made on purpose.
+    /// </summary>
+    public bool EraseStep()
+    {
+        if (PointedStep is not { } step) return false;
+        Remember();
+        _held = null;
+        _items.Remove(step);
+        var taken = _items.OfType<StepAnnotation>().Select(s => s.Number).ToHashSet();
+        int last = step.Number;
+        if (!taken.Contains(last)) while (taken.Contains(last + 1)) last++;
+        for (int i = 0; i < _items.Count; i++)
+            if (_items[i] is StepAnnotation s && s.Number > step.Number && s.Number <= last) _items[i] = s.Renumbered(s.Number - 1);
+        ShowItems();
+        return true;
+    }
+
+    /// <summary>Changes the number under the mouse, or else the next one. Digits typed quickly make one number.</summary>
+    public bool TypeDigit(int digit)
+    {
+        var step = PointedStep;
+        if (step == null && Tool != Tool.Step) return false;
+        if (_held != null) return true; // not halfway through a drag
+
+        long time = Environment.TickCount64;
+        var before = step;
+        int number = digit;
+        if (_typed is { } last && last.Now == step && last.Number < 100 && time - last.Time < 1000)
+        {
+            (before, number) = (last.Before, last.Number * 10 + digit);
+            if (step != before) Restore(_past.Pop()); // "1" and then "2" is one change, to 12
+        }
+
+        var now = before;
+        if (before == null) _typedNext = number;
+        else if (before.Number != number)
+        {
+            now = before.Renumbered(number);
+            Remember();
+            _items[_items.IndexOf(before)] = now;
+        }
+        _typed = (before, now, number, time);
+        ShowItems();
+        return true;
     }
 
     // ---- Typing ----
@@ -226,6 +394,7 @@ public sealed class AnnotationCanvas : Canvas
     {
         private readonly VisualCollection _visuals;
         private readonly DrawingVisual _draft = new();
+        private readonly List<Annotation?> _shown = [];
 
         public Layer()
         {
@@ -234,23 +403,34 @@ public sealed class AnnotationCanvas : Canvas
             TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale); // the same as in the saved file
         }
 
-        public Annotation? Draft
+        public void ShowDraft(Annotation? draft, double opacity)
         {
-            set
+            _draft.Opacity = opacity;
+            using var dc = _draft.RenderOpen();
+            draft?.Draw(dc);
+        }
+
+        /// <summary>Redraws only what's different from the last time.</summary>
+        public void Show(IReadOnlyList<Annotation> items)
+        {
+            while (_shown.Count > items.Count)
             {
-                using var dc = _draft.RenderOpen();
-                value?.Draw(dc);
+                _shown.RemoveAt(_shown.Count - 1);
+                _visuals.RemoveAt(_visuals.Count - 2);
+            }
+            for (int i = 0; i < items.Count; i++)
+            {
+                if (i == _shown.Count)
+                {
+                    _shown.Add(null);
+                    _visuals.Insert(i, new DrawingVisual()); // below the draft
+                }
+                if (_shown[i] == items[i]) continue;
+                _shown[i] = items[i];
+                using var dc = ((DrawingVisual)_visuals[i]).RenderOpen();
+                items[i].Draw(dc);
             }
         }
-
-        public void Push(Annotation item)
-        {
-            var visual = new DrawingVisual();
-            using (var dc = visual.RenderOpen()) item.Draw(dc);
-            _visuals.Insert(_visuals.Count - 1, visual); // below the draft
-        }
-
-        public void Pop() => _visuals.RemoveAt(_visuals.Count - 2);
 
         protected override int VisualChildrenCount => _visuals.Count;
         protected override Visual GetVisualChild(int index) => _visuals[index];

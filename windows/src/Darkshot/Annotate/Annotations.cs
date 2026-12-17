@@ -168,10 +168,15 @@ public sealed class TextAnnotation(Point origin, string text, Color color, doubl
         dc.DrawText(new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, size, Solid(color), 1), origin);
 }
 
-/// <summary>A numbered bubble.</summary>
+/// <summary>A numbered bubble. It never changes: moving or renumbering one makes a new one, so undo can keep the old one.</summary>
 public sealed class StepAnnotation(Point center, int number, Color color, double radius) : Annotation
 {
+    public Point Center => center;
     public int Number => number;
+
+    public bool Contains(Point p) => (p - center).Length <= radius * 1.06; // with the white edge
+    public StepAnnotation MovedTo(Point p) => new(p, number, color, radius);
+    public StepAnnotation Renumbered(int other) => new(center, other, color, radius);
 
     public override void Draw(DrawingContext dc)
     {

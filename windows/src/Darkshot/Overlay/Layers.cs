@@ -76,7 +76,7 @@ public sealed class SelectionLayer : FrameworkElement
     }
 }
 
-/// <summary>Zoomed-in pixels around the cursor, with the size or position and the color under the crosshair.</summary>
+/// <summary>Zoomed-in pixels around the cursor, with the color under the crosshair, and the size while measuring.</summary>
 public sealed class Magnifier : FrameworkElement
 {
     private const int Cells = 15;
@@ -85,8 +85,7 @@ public sealed class Magnifier : FrameworkElement
     private readonly PixelBuffer _picture;
     private PxPoint _at;
     private double _scale = 1;
-    private string _title = "", _detail = "";
-    private bool _colorFirst;
+    private string? _measured;
 
     public Magnifier(PixelBuffer picture)
     {
@@ -104,14 +103,10 @@ public sealed class Magnifier : FrameworkElement
     private static double CellAt(double scale) => Math.Round(8 * scale);
     private static double PadAt(double scale) => Math.Round(5 * scale);
 
-    /// <param name="measured">The selection size while dragging, or null to show the position.</param>
-    /// <param name="colorFirst">The color picker wants the color big; everything else wants the size.</param>
-    public void Show(PxPoint at, double scale, string? measured, bool colorFirst)
+    /// <param name="measured">The size while measuring, or null in the color picker, which shows the color big instead.</param>
+    public void Show(PxPoint at, double scale, string? measured)
     {
-        (_at, _scale, _colorFirst) = (at, scale, colorFirst);
-        var c = _picture.ColorAt(at.X, at.Y);
-        string hex = Theme.Hex(c);
-        (_title, _detail) = colorFirst ? (hex, $"{c.R}, {c.G}, {c.B}") : (measured ?? $"{at.X}, {at.Y}", hex);
+        (_at, _scale, _measured) = (at, scale, measured);
         (Width, Height) = (SizeAt(scale).Width, SizeAt(scale).Height);
         InvalidateVisual();
     }
@@ -135,17 +130,18 @@ public sealed class Magnifier : FrameworkElement
         dc.Pop();
 
         double x = pad + 4 * s, y = zoom.Bottom + 3 * s, line2 = y + 19 * s;
-        var swatch = new SolidColorBrush(_picture.ColorAt(_at.X, _at.Y));
-        dc.DrawText(Theme.Label(_title, 13.5 * s, Theme.Text, bold: true), new Point(x, y));
-        if (_colorFirst)
+        var color = _picture.ColorAt(_at.X, _at.Y);
+        var swatch = new SolidColorBrush(color);
+        dc.DrawText(Theme.Label(_measured ?? Theme.Hex(color), 13.5 * s, Theme.Text, bold: true), new Point(x, y));
+        if (_measured == null)
         {
-            dc.DrawText(Theme.Label(_detail, 11.5 * s, Theme.Muted), new Point(x, line2));
+            dc.DrawText(Theme.Label($"{color.R}, {color.G}, {color.B}", 11.5 * s, Theme.Muted), new Point(x, line2));
             dc.DrawRoundedRectangle(swatch, Theme.Pen(Theme.Line, 1), new Rect(zoom.Right - 32 * s, y + 4 * s, 28 * s, 28 * s), 5 * s, 5 * s);
         }
         else
         {
             dc.DrawRoundedRectangle(swatch, Theme.Pen(Theme.Line, 1), new Rect(x, line2 + 3.5 * s, 10 * s, 10 * s), 2 * s, 2 * s);
-            dc.DrawText(Theme.Label(_detail, 11.5 * s, Theme.Muted), new Point(x + 16 * s, line2));
+            dc.DrawText(Theme.Label(Theme.Hex(color), 11.5 * s, Theme.Muted), new Point(x + 16 * s, line2));
         }
     }
 

@@ -25,13 +25,17 @@ All of these can be changed in Settings.
 | `G` | Copy the text in the selection |
 | `S` | Scrolling capture. `Esc` stops it early and keeps what it has |
 | `Ctrl A` / `⌘ A` | Select the whole screen. On Windows, again for all screens |
-| `C`, `M` | Switch to the color picker or the ruler |
+| `C` | Color picker, with the pixels around the mouse zoomed in. `C` again goes back |
+| `M` | Switch to the ruler |
 | `A` `R` `L` `P` `H` `T` `N` `B` | Arrow, box, line, pen, highlighter, text, numbered steps, pixelate |
+| `N`, then type a number | Continue the steps from that number. Point at a step first to change that one |
+| Drag a step | Move it |
+| Right-click a step, or point at it and press `Delete` | Erase it. The steps after it move up |
 | Scroll wheel | Thinner or thicker |
 | `Shift` while drawing | Straight lines and squares |
 | `Ctrl Z`, `Ctrl Y` / `⌘ Z`, `⇧ ⌘ Z` | Undo, redo |
 | Arrow keys | Move the selection. With `Shift` resize it, with `Ctrl` / `⌘` go 10 pixels at a time |
-| Right-click | Step back: put the tool away, clear the selection, close |
+| Right-click anywhere else | Step back: put the tool away, clear the selection, close |
 
 ## Install on a Mac
 

@@ -42,6 +42,8 @@ public sealed class OverlayView : Canvas
     private PxRect _areaAtPress;
     private PxRect? _measured;
     private int _tolerance = 24;
+    private bool _overToolbar;
+    private OverlayMode? _beforeColor; // where C goes back to, or null when the overlay opened as the color picker
 
     public OverlayView(ScreenShot shot, OverlayMode mode, Color ink)
     {
@@ -103,14 +105,17 @@ public sealed class OverlayView : Canvas
     internal Tips Tips => _tips;
     internal ToolStrip Tools => _tools;
     internal ActionStrip Actions => _actions;
+    internal bool ShowsMagnifier => _magnifier.Visibility == Visibility.Visible;
 
     public void SetMode(OverlayMode mode)
     {
         _annotations.CommitText();
+        _annotations.CancelDraft();
         Mode = mode;
+        if (mode != OverlayMode.PickColor) _beforeColor = mode;
         _drag = Drag.None;
         _measured = null;
-        ShowHint();
+        if (mode == OverlayMode.Screenshot && Area != null) _hint.Visibility = Visibility.Collapsed; else ShowHint();
         Refresh();
     }
 
@@ -118,7 +123,8 @@ public sealed class OverlayView : Canvas
 
     protected override void OnMouseMove(MouseEventArgs e)
     {
-        if (_drag == Drag.None && OverToolbar(e.OriginalSource)) { _magnifier.Visibility = Visibility.Collapsed; return; }
+        _overToolbar = _drag == Drag.None && OverToolbar(e.OriginalSource);
+        if (_overToolbar) { _annotations.Pointer = null; return; }
         PointerMove(e.GetPosition(this), Keyboard.Modifiers);
     }
 
@@ -137,7 +143,7 @@ public sealed class OverlayView : Canvas
         PointerUp(e.GetPosition(this), Keyboard.Modifiers);
     }
 
-    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e) => StepBack();
+    protected override void OnMouseRightButtonUp(MouseButtonEventArgs e) => RightClick(e.GetPosition(this));
 
     protected override void OnMouseWheel(MouseWheelEventArgs e) => Wheel(Math.Sign(e.Delta));
 
@@ -166,7 +172,13 @@ public sealed class OverlayView : Canvas
         _grip = Area is { } area && Mode == OverlayMode.Screenshot ? Selection.HitTest(area, p, 7 * ScaleAt(p)) : Grip.None;
         bool drawing = Area != null && _annotations.Tool != Tool.None;
         bool onEdge = _grip is not (Grip.None or Grip.Inside);
-        if (onEdge || _grip == Grip.Inside && !drawing)
+        UpdatePointer();
+        if (_annotations.PointedStep != null && (drawing || clicks == 1))
+        {
+            _annotations.PointerDown(Center(_cursor));
+            _drag = Drag.Draw;
+        }
+        else if (onEdge || _grip == Grip.Inside && !drawing)
         {
             if (!onEdge && clicks == 2) { Choose(OverlayAction.Copy); return; }
             (_drag, _areaAtPress) = (Drag.Adjust, Area!.Value);
@@ -236,7 +248,14 @@ public sealed class OverlayView : Canvas
         else if (Area != null) _annotations.Size += direction;
     }
 
-    /// <summary>Right click: put the tool away, then the selection, then close.</summary>
+    /// <summary>Right click: erase a numbered step. Anywhere else it's a step back.</summary>
+    internal void RightClick(Point p)
+    {
+        if (_drag == Drag.None && !_overToolbar) { _cursor = ToPixel(p); Refresh(); }
+        if (_annotations.EraseStep()) Refresh(); else StepBack();
+    }
+
+    /// <summary>Put the tool away, then the selection, then close.</summary>
     internal void StepBack()
     {
         if (_annotations.IsTyping) _annotations.CommitText();
@@ -251,10 +270,10 @@ public sealed class OverlayView : Canvas
     protected override void OnPreviewKeyDown(KeyEventArgs e)
     {
         if (Shortcuts.HandleTyping(e, _annotations)) return;
-        e.Handled = KeyPress(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers);
+        e.Handled = KeyPress(e.Key == Key.System ? e.SystemKey : e.Key, Keyboard.Modifiers, e.IsRepeat);
     }
 
-    internal bool KeyPress(Key key, ModifierKeys mods)
+    internal bool KeyPress(Key key, ModifierKeys mods, bool isRepeat = false)
     {
         const ModifierKeys none = ModifierKeys.None, ctrl = ModifierKeys.Control;
         if (key == Key.Escape)
@@ -265,7 +284,13 @@ public sealed class OverlayView : Canvas
             return true;
         }
         if (key is Key.Left or Key.Right or Key.Up or Key.Down) { Nudge(key, mods); return true; }
-        if (key == Key.C && mods == none) { SetMode(OverlayMode.PickColor); return true; }
+        if (key == Key.C && mods == none)
+        {
+            if (isRepeat) return true; // holding it down would flip back and forth
+            if (Mode != OverlayMode.PickColor) SetMode(OverlayMode.PickColor);
+            else if (_beforeColor is { } before) SetMode(before);
+            return true;
+        }
         if (key == Key.M && mods == none) { SetMode(OverlayMode.Ruler); return true; }
         if (Mode == OverlayMode.Ruler && key == Key.C && mods == ctrl) { Finish(OverlayAction.Measure, SizeText(_measured ?? MeasureHere())); return true; }
         if (Mode is OverlayMode.PickColor or OverlayMode.Ruler) return false;
@@ -283,7 +308,7 @@ public sealed class OverlayView : Canvas
 
         if (key == Key.S && mods == none) { Choose(OverlayAction.Scroll); return true; }
         if (Shortcuts.ActionFor(key, mods) is { } action) { Choose(action); return true; }
-        return Shortcuts.Edit(key, mods, _tools, _annotations);
+        return Shortcuts.Edit(key, mods, _tools, _annotations, isRepeat);
     }
 
     /// <summary>Arrows move the selection, with Shift they resize it, and with Ctrl they go 10 pixels at a time.</summary>
@@ -342,13 +367,23 @@ public sealed class OverlayView : Canvas
             else _rulerLayer.Show(MeasureHere(), _cursor, box: false, label: true, here);
         }
 
-        // The magnifier helps while aiming at an exact pixel and is in the way the rest of the time.
-        bool aiming = Mode == OverlayMode.PickColor || measuring
-            || shooting && (Area == null || _drag == Drag.Select || _drag == Drag.Adjust && _grip != Grip.Inside);
+        // The magnifier is for exact pixels. While taking a screenshot it's only in the way.
+        bool aiming = Mode == OverlayMode.PickColor || measuring;
         _magnifier.Visibility = aiming ? Visibility.Visible : Visibility.Collapsed;
-        if (aiming) PlaceMagnifier(here, measuring ? PxRect.Spanning(_anchor, _cursor) : _drag != Drag.None ? Area : null);
+        if (aiming) PlaceMagnifier(here, measuring ? PxRect.Spanning(_anchor, _cursor) : null);
         if (_hint.Visibility == Visibility.Visible) PlaceHint(here);
+        UpdatePointer();
         UpdateCursor();
+    }
+
+    /// <summary>Tells the drawing where the mouse is, as long as a click would land in it.</summary>
+    private void UpdatePointer()
+    {
+        var p = Center(_cursor);
+        bool isIn = Mode == OverlayMode.Screenshot && _drag == Drag.None && !_overToolbar && !_annotations.IsTyping
+            && Area is { } area && Selection.HitTest(area, p, 7 * ScaleAt(p)) == Grip.Inside;
+        if (isIn) _annotations.UiScale = ScaleAt(p);
+        _annotations.Pointer = isIn ? p : null;
     }
 
     private void PlaceStrips()
@@ -365,7 +400,7 @@ public sealed class OverlayView : Canvas
 
     private void PlaceMagnifier(MonitorInfo monitor, PxRect? measured)
     {
-        _magnifier.Show(_cursor, monitor.Scale, measured is { } m ? $"{m.Width} × {m.Height}" : null, Mode == OverlayMode.PickColor);
+        _magnifier.Show(_cursor, monitor.Scale, measured is { } m ? $"{m.Width} × {m.Height}" : null);
         var box = Magnifier.SizeAt(monitor.Scale);
         double gap = 22 * monitor.Scale;
         double x = _cursor.X + gap + box.Width <= monitor.Bounds.Right ? _cursor.X + gap : _cursor.X - gap - box.Width;
@@ -404,6 +439,7 @@ public sealed class OverlayView : Canvas
         {
             OverlayMode.Screenshot => [("Drag", "select"), ("Ctrl A", "whole screen"), ("C", "pick a color"), ("M", "measure"), ("Esc", "close")],
             OverlayMode.GrabText => [("Drag", "over the text to copy it"), ("Esc", "close")],
+            OverlayMode.PickColor when _beforeColor != null => [("Click", "copy the color"), ("C", "go back"), ("Esc", "close")],
             OverlayMode.PickColor => [("Click", "copy the color"), ("Esc", "close")],
             _ => [("Click", "copy the size"), ("Drag", "measure a box"), ("Scroll", "edge sensitivity"), ("Esc", "close")],
         };
@@ -431,6 +467,8 @@ public sealed class OverlayView : Canvas
 
     private void UpdateCursor()
     {
+        if (_annotations.PointedStep != null) { Cursor = Cursors.Hand; return; }
+        if (_annotations.ShowsNextStep) { Cursor = Cursors.None; return; } // the next step is right there instead
         if (Mode != OverlayMode.Screenshot || Area is not { } area || _drag == Drag.Select) { Cursor = Cursors.Cross; return; }
         var grip = _drag == Drag.Adjust ? _grip : Selection.HitTest(area, Center(_cursor), 7 * ScaleAt(Center(_cursor)));
         Cursor = grip switch

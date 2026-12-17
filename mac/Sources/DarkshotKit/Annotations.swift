@@ -188,14 +188,18 @@ final class TextAnnotation: Annotation {
     }
 }
 
-/// A numbered bubble.
+/// A numbered bubble. It never changes: moving or renumbering one makes a new one, so undo can keep the old one.
 final class StepAnnotation: Annotation {
-    let number: Int
-    private let center: CGPoint, color: RGB, radius: CGFloat
+    let number: Int, center: CGPoint
+    private let color: RGB, radius: CGFloat
 
     init(center: CGPoint, number: Int, color: RGB, radius: CGFloat) {
         (self.center, self.number, self.color, self.radius) = (center, number, color, radius)
     }
+
+    func contains(_ p: CGPoint) -> Bool { hypot(p.x - center.x, p.y - center.y) <= radius * 1.06 } // with the white edge
+    func moved(to p: CGPoint) -> StepAnnotation { StepAnnotation(center: p, number: number, color: color, radius: radius) }
+    func renumbered(_ other: Int) -> StepAnnotation { StepAnnotation(center: center, number: other, color: color, radius: radius) }
 
     private var circle: CGRect { CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2) }
     override var bounds: CGRect { circle.insetBy(dx: -radius * 0.2 - 2, dy: -radius * 0.2 - 2) }

@@ -9,7 +9,13 @@ final class CanvasView: NSView {
     private var editor: TypingView?
 
     /// Only this part shows drawings, in picture pixels.
-    var clip: CGRect? { didSet { if clip != oldValue { tiles.forEach { $0.clip = clip } } } }
+    var clip: CGRect? {
+        didSet {
+            guard clip != oldValue else { return }
+            drawing.limits = clip
+            tiles.forEach { $0.clip = clip }
+        }
+    }
 
     /// The text box closed, so the owner can take the keyboard back.
     var onTypingEnded: () -> Void = {}
@@ -106,7 +112,8 @@ private final class DrawingTile: OverlayLayerView {
     func redraw(_ area: CGRect) {
         let hit = area.intersection(part)
         guard !hit.isEmpty else { return }
-        isHidden = !(drawing.items + [drawing.draft].compactMap { $0 }).contains { $0.bounds.intersects(part) }
+        let drafts: [Annotation?] = [drawing.draft, drawing.preview]
+        isHidden = !(drawing.items + drafts.compactMap { $0 }).contains { $0.bounds.intersects(part) }
         setNeedsDisplay(CGRect(x: hit.minX / scale, y: (hit.minY - part.minY) / scale, width: hit.width / scale, height: hit.height / scale).insetBy(dx: -2, dy: -2))
     }
 
@@ -118,6 +125,12 @@ private final class DrawingTile: OverlayLayerView {
         let dirty = CGRect(x: dirtyRect.minX * scale, y: dirtyRect.minY * scale + part.minY, width: dirtyRect.width * scale, height: dirtyRect.height * scale)
         for item in drawing.items where item.bounds.intersects(dirty) { item.draw(in: context) }
         drawing.draft?.draw(in: context)
+        if let preview = drawing.preview {
+            context.setAlpha(0.65)
+            context.beginTransparencyLayer(auxiliaryInfo: nil) // fades it as a whole
+            preview.draw(in: context)
+            context.endTransparencyLayer()
+        }
     }
 }
 

@@ -73,12 +73,18 @@ public sealed class EditorWindow : Window
         _palette.Show(_annotations.Color, _annotations.Size);
 
         _page.MouseLeftButtonDown += OnPress;
-        _page.MouseMove += (_, e) => { if (_page.IsMouseCaptured) _annotations.PointerMove(e.GetPosition(_page), ShiftHeld); };
+        _page.MouseMove += (_, e) =>
+        {
+            if (_page.IsMouseCaptured) _annotations.PointerMove(e.GetPosition(_page), ShiftHeld); else Point(e.GetPosition(_page));
+        };
+        _page.MouseLeave += (_, _) => Point(null);
+        _page.MouseRightButtonUp += (_, e) => { Point(e.GetPosition(_page)); _annotations.EraseStep(); };
         _page.MouseLeftButtonUp += (_, e) =>
         {
             if (!_page.IsMouseCaptured) return;
             _page.ReleaseMouseCapture();
             _annotations.PointerUp(e.GetPosition(_page), ShiftHeld);
+            Point(_page.IsMouseOver ? e.GetPosition(_page) : null);
         };
         _scroller.PreviewMouseWheel += OnWheel;
         _scroller.PreviewMouseDown += (_, _) => TogglePalette(false);
@@ -161,7 +167,7 @@ public sealed class EditorWindow : Window
             e.Handled = true;
         }
         else if (Shortcuts.ActionFor(e.Key, mods) is { } action) { Choose(action); e.Handled = true; }
-        else e.Handled = Shortcuts.Edit(e.Key, mods, _tools, _annotations);
+        else e.Handled = Shortcuts.Edit(e.Key, mods, _tools, _annotations, e.IsRepeat);
     }
 
     private void TogglePalette(bool show)
@@ -173,8 +179,16 @@ public sealed class EditorWindow : Window
         Canvas.SetTop(_paletteFrame, swatch.Bottom + 10);
     }
 
+    private void Point(Point? p)
+    {
+        _annotations.Pointer = p;
+        UpdateCursor();
+    }
+
     private void UpdateCursor() => _page.Cursor = _annotations.Tool switch
     {
+        _ when _annotations.PointedStep != null => Cursors.Hand,
+        _ when _annotations.ShowsNextStep => Cursors.None, // the next step is right there instead
         Tool.None => Cursors.Arrow,
         Tool.Text => Cursors.IBeam,
         _ => Cursors.Cross,

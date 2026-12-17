@@ -142,7 +142,7 @@ private final class EditorRoot: NSView {
             return true
         }
         if let action = Shortcuts.action(code: event.keyCode, character: character, mods) { choose(action); return true }
-        return Shortcuts.edit(character, mods, drawing)
+        return Shortcuts.edit(code: event.keyCode, character, mods, drawing, isRepeat: event.isARepeat)
     }
 }
 
@@ -186,6 +186,7 @@ private final class PageView: NSView {
         canvas.frame = bounds
         addSubview(canvas)
         canvas.onTypingEnded = { [weak self] in self?.onTakeKeyboard() }
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -207,11 +208,32 @@ private final class PageView: NSView {
         drawing.drag(pixel(event), straight: event.modifierFlags.contains(.shift))
     }
 
-    override func mouseUp(with event: NSEvent) { drawing.release(pixel(event), straight: event.modifierFlags.contains(.shift)) }
-
-    override func resetCursorRects() {
-        addCursorRect(visibleRect, cursor: drawing.tool == nil ? .arrow : drawing.tool == .text ? .iBeam : .crosshair)
+    override func mouseUp(with event: NSEvent) {
+        drawing.release(pixel(event), straight: event.modifierFlags.contains(.shift))
+        point(at: pixel(event))
     }
+
+    override func mouseMoved(with event: NSEvent) { point(at: pixel(event)) }
+    override func mouseExited(with event: NSEvent) { point(at: nil) }
+
+    override func rightMouseUp(with event: NSEvent) {
+        point(at: pixel(event))
+        drawing.eraseStep()
+    }
+
+    private func point(at p: CGPoint?) {
+        let before = cursor
+        drawing.pointer = p
+        if cursor !== before { resetCursor() }
+    }
+
+    private var cursor: NSCursor {
+        if drawing.pointedStep != nil { return .pointingHand }
+        if drawing.showsNextStep { return .invisible } // the next step is right there instead
+        return drawing.tool == nil ? .arrow : drawing.tool == .text ? .iBeam : .crosshair
+    }
+
+    override func resetCursorRects() { addCursorRect(visibleRect, cursor: cursor) }
 
     func resetCursor() { window?.invalidateCursorRects(for: self) }
 }

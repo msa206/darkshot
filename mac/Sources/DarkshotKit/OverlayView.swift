@@ -30,11 +30,14 @@ final class OverlayView: NSView {
     var onFinish: (OverlayResult) -> Void = { _ in }
     /// A selection started here, so other screens can drop theirs.
     var onSelect: () -> Void = {}
+    /// A key switched the mode here, so other screens can follow.
+    var onSwitch: (OverlayMode) -> Void = { _ in }
 
     let canvas: CanvasView
     private(set) var tools: ToolStrip!
     private(set) var actions: ActionStrip!
-    private let selection = SelectionView(), ruler = RulerView(), magnifier: MagnifierView, hint = HintView(), tip = TipView()
+    let magnifier: MagnifierView
+    private let selection = SelectionView(), ruler = RulerView(), hint = HintView(), tip = TipView()
     private let palette: Palette
 
     private var drag = Drag.none
@@ -43,14 +46,18 @@ final class OverlayView: NSView {
     private var areaAtPress = PxRect(x: 0, y: 0, width: 0, height: 0)
     private var measured: PxRect?
     private var tolerance = 24
+    /// Where C goes back to, or nil when the overlay opened as the color picker.
+    private var beforeColor: OverlayMode?
     private var wheel: CGFloat = 0
     /// Only the screen with the mouse shows the magnifier and the hint.
     private var hasMouse = false
+    private var isOnToolbar = false
     private var cursorSetAt = Date.distantPast
 
     /// - Parameter scale: picture pixels per point.
     init(picture: PixelBuffer, scale: CGFloat, mode: OverlayMode, ink: RGB) {
         (self.picture, self.scale, self.mode) = (picture, scale, mode)
+        beforeColor = mode == .pickColor ? nil : mode
         drawing = Drawing(picture: picture, ink: ink, scale: scale)
         canvas = CanvasView(drawing)
         magnifier = MagnifierView(picture)
@@ -96,11 +103,18 @@ final class OverlayView: NSView {
 
     func setMode(_ mode: OverlayMode) {
         canvas.commitTyping()
+        drawing.cancelDraft()
         self.mode = mode
+        if mode != .pickColor { beforeColor = mode }
         drag = .none
         measured = nil
-        showHint()
+        if mode == .screenshot && area != nil { hint.isHidden = true } else { showHint() }
         refresh()
+    }
+
+    private func switchMode(_ mode: OverlayMode) {
+        setMode(mode)
+        onSwitch(mode)
     }
 
     func clearSelection() {
@@ -144,8 +158,9 @@ final class OverlayView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         if !hasMouse { setHasMouse(true, at: location(event)) }
-        if isOverToolbar(event) {
-            magnifier.isHidden = true
+        isOnToolbar = isOverToolbar(event)
+        if isOnToolbar {
+            drawing.pointer = nil
             NSCursor.arrow.set()
         } else {
             move(to: location(event), straight: false)
@@ -158,7 +173,7 @@ final class OverlayView: NSView {
 
     override func mouseDragged(with event: NSEvent) { move(to: location(event), straight: event.modifierFlags.contains(.shift)) }
     override func mouseUp(with event: NSEvent) { release(at: location(event), straight: event.modifierFlags.contains(.shift)) }
-    override func rightMouseUp(with event: NSEvent) { stepBack() }
+    override func rightMouseUp(with event: NSEvent) { rightClick(at: location(event)) }
 
     override func scrollWheel(with event: NSEvent) {
         // A trackpad sends many tiny steps, a mouse wheel one per click.
@@ -185,7 +200,11 @@ final class OverlayView: NSView {
 
         grip = mode == .screenshot ? area.map { Selection.hitTest($0, p, reach: 7 * scale) } ?? [] : []
         let isDrawing = area != nil && drawing.tool != nil
-        if grip.isEdge || grip == .inside && !isDrawing, let area {
+        updatePointer()
+        if drawing.pointedStep != nil && (isDrawing || clicks == 1) {
+            drawing.press(cursor.center)
+            drag = .draw
+        } else if grip.isEdge || grip == .inside && !isDrawing, let area {
             if grip == .inside && clicks == 2 { choose(.copy); return }
             (drag, areaAtPress) = (.adjust, area)
         } else if isDrawing, let tool = drawing.tool {
@@ -245,7 +264,16 @@ final class OverlayView: NSView {
         }
     }
 
-    /// Right click: put the tool away, then the selection, then close.
+    /// Right click: erase a numbered step. Anywhere else it's a step back.
+    func rightClick(at p: CGPoint) {
+        if drag == .none && !isOnToolbar {
+            cursor = pixel(p)
+            refresh()
+        }
+        if drawing.eraseStep() { refresh() } else { stepBack() }
+    }
+
+    /// Put the tool away, then the selection, then close.
     func stepBack() {
         if canvas.isTyping { canvas.commitTyping() }
         else if drawing.tool != nil { drawing.tool = nil }
@@ -271,11 +299,11 @@ final class OverlayView: NSView {
     override func keyDown(with event: NSEvent) { if !pressKey(event) { super.keyDown(with: event) } }
 
     private func pressKey(_ event: NSEvent) -> Bool {
-        pressKey(code: event.keyCode, character: event.charactersIgnoringModifiers?.lowercased().first, event.modifierFlags.intersection([.command, .shift, .option, .control]))
+        pressKey(code: event.keyCode, character: event.charactersIgnoringModifiers?.lowercased().first, event.modifierFlags.intersection([.command, .shift, .option, .control]), isRepeat: event.isARepeat)
     }
 
     @discardableResult
-    func pressKey(code: UInt16 = 0, character: Character? = nil, _ mods: NSEvent.ModifierFlags = []) -> Bool {
+    func pressKey(code: UInt16 = 0, character: Character? = nil, _ mods: NSEvent.ModifierFlags = [], isRepeat: Bool = false) -> Bool {
         if code == 53 { // Esc
             if !palette.isHidden { palette.isHidden = true }
             else if drag == .draw { drawing.cancelDraft(); drag = .none }
@@ -283,8 +311,12 @@ final class OverlayView: NSView {
             return true
         }
         if let arrow = [123: (-1, 0), 124: (1, 0), 125: (0, 1), 126: (0, -1)][code] { nudge(arrow.0, arrow.1, mods); return true }
-        if mods.isEmpty && character == "c" { setMode(.pickColor); return true }
-        if mods.isEmpty && character == "m" { setMode(.ruler); return true }
+        if mods.isEmpty && character == "c" {
+            if isRepeat { return true } // holding it down would flip back and forth
+            if mode != .pickColor { switchMode(.pickColor) } else if let beforeColor { switchMode(beforeColor) }
+            return true
+        }
+        if mods.isEmpty && character == "m" { switchMode(.ruler); return true }
         if mode == .ruler && mods == .command && character == "c" { finish(.measure, value: sizeText(measured ?? measureHere())); return true }
         if mode == .pickColor || mode == .ruler { return false }
 
@@ -299,7 +331,7 @@ final class OverlayView: NSView {
         guard area != nil else { return false }
         if mods.isEmpty && character == "s" { choose(.scroll); return true }
         if let action = Shortcuts.action(code: code, character: character, mods) { choose(action); return true }
-        return Shortcuts.edit(character, mods, drawing)
+        return Shortcuts.edit(code: code, character, mods, drawing, isRepeat: isRepeat)
     }
 
     /// Arrows move the selection, with Shift they resize it, and with ⌘ they go 10 pixels at a time.
@@ -369,16 +401,23 @@ final class OverlayView: NSView {
             }
         }
 
-        // The magnifier helps while aiming at an exact pixel and is in the way the rest of the time.
-        let isAiming = mode == .pickColor || isMeasuring || isShooting && (area == nil || drag == .select || drag == .adjust && grip != .inside)
-        magnifier.isHidden = !isAiming || !hasMouse
-        if !magnifier.isHidden { placeMagnifier(isMeasuring ? .spanning(anchor, cursor) : drag != .none ? area : nil) }
+        // The magnifier is for exact pixels. While taking a screenshot it's only in the way.
+        magnifier.isHidden = !(mode == .pickColor || isMeasuring) || !hasMouse
+        if !magnifier.isHidden { placeMagnifier(isMeasuring ? .spanning(anchor, cursor) : nil) }
         if !hint.isHidden { placeHint() }
+        updatePointer()
         updateCursor()
     }
 
+    /// Tells the drawing where the mouse is, as long as a click would land in it.
+    private func updatePointer() {
+        let isIn = hasMouse && mode == .screenshot && drag == .none && !isOnToolbar && !canvas.isTyping
+            && area.map { Selection.hitTest($0, cursor.center, reach: 7 * scale) == .inside } == true
+        drawing.pointer = isIn ? cursor.center : nil
+    }
+
     private func placeMagnifier(_ measured: PxRect?) {
-        magnifier.show(cursor, measured: measured.map(sizeLabel), colorFirst: mode == .pickColor)
+        magnifier.show(cursor, measured: measured.map(sizeLabel))
         let size = MagnifierView.size, gap: CGFloat = 22, at = CGPoint(x: CGFloat(cursor.x) / scale, y: CGFloat(cursor.y) / scale)
         magnifier.setFrameOrigin(CGPoint(
             x: (at.x + gap + size.width <= bounds.maxX ? at.x + gap : at.x - gap - size.width).rounded(),
@@ -389,6 +428,7 @@ final class OverlayView: NSView {
         switch mode {
         case .screenshot: hint.show([("Drag", "select"), ("⌘A", "whole screen"), ("C", "pick a color"), ("M", "measure"), ("Esc", "close")])
         case .grabText: hint.show([("Drag", "over the text to copy it"), ("Esc", "close")])
+        case .pickColor where beforeColor != nil: hint.show([("Click", "copy the color"), ("C", "go back"), ("Esc", "close")])
         case .pickColor: hint.show([("Click", "copy the color"), ("Esc", "close")])
         case .ruler: hint.show([("Click", "copy the size"), ("Drag", "measure a box"), ("Scroll", "edge sensitivity"), ("Esc", "close")])
         }
@@ -423,6 +463,8 @@ final class OverlayView: NSView {
             NSCursor.arrow.set()
             cursorSetAt = Date()
         }
+        if drawing.pointedStep != nil { (drag == .draw ? NSCursor.closedHand : .pointingHand).set(); return }
+        if drawing.showsNextStep { NSCursor.invisible.set(); return } // the next step is right there instead
         guard mode == .screenshot, let area, drag != .select else { NSCursor.crosshair.set(); return }
         let held = drag == .adjust ? grip : Selection.hitTest(area, cursor.center, reach: 7 * scale)
         switch held {
@@ -467,17 +509,22 @@ enum Shortcuts {
         }
     }
 
-    /// Undo, redo and the one-letter tool keys.
-    static func edit(_ character: Character?, _ mods: NSEvent.ModifierFlags, _ drawing: Drawing) -> Bool {
+    /// Undo, redo, the one-letter tool keys, and the keys for numbered steps.
+    static func edit(code: UInt16, _ character: Character?, _ mods: NSEvent.ModifierFlags, _ drawing: Drawing, isRepeat: Bool) -> Bool {
         if character == "z" && mods == .command { drawing.undo(); return true }
         if character == "z" && mods == [.command, .shift] { drawing.redo(); return true }
-        guard mods.isEmpty, let tool = Tool.allCases.first(where: { $0.key == character }) else { return false }
+        guard mods.isEmpty else { return false }
+        if code == 51 || code == 117 { return drawing.eraseStep() } // both delete keys
+        if let character, let digit = Int(String(character)) { return isRepeat || drawing.typeDigit(digit) }
+        guard let tool = Tool.allCases.first(where: { $0.key == character }) else { return false }
         drawing.toggle(tool)
         return true
     }
 }
 
 extension NSCursor {
+    static let invisible = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }, hotSpot: NSPoint(x: 8, y: 8))
+
     /// The diagonal resize cursors only became public in macOS 15. Before that, the crosshair has to do.
     static func resizeDiagonally(fallingRight: Bool) -> NSCursor {
         if #available(macOS 15, *) { return .frameResize(position: fallingRight ? .topLeft : .topRight, directions: .all) }

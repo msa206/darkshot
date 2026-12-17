@@ -127,6 +127,157 @@ final class OverlayTests: XCTestCase {
         XCTAssertEqual(box.key("c", .command).results.first?.value, "320 x 180")
     }
 
+    func testCOpensTheColorPickerAndGoesBack() {
+        let s = Session()
+        s.view.setHasMouse(true, at: CGPoint(x: 100, y: 100))
+        s.view.press(at: CGPoint(x: 100, y: 100))
+        s.view.move(to: CGPoint(x: 900, y: 600), straight: false)
+        XCTAssertTrue(s.view.magnifier.isHidden, "not while selecting")
+        s.view.release(at: CGPoint(x: 900, y: 600), straight: false)
+        s.key("a").drag(300, 300, 500, 400)
+        let area = s.view.area
+        s.view.press(at: CGPoint(x: 300, y: 450)) // halfway through another arrow
+        s.view.move(to: CGPoint(x: 500, y: 500), straight: false)
+        s.key("c")
+        XCTAssertEqual(s.view.mode, .pickColor)
+        XCTAssertFalse(s.view.magnifier.isHidden)
+        s.view.pressKey(character: "c", isRepeat: true)
+        XCTAssertEqual(s.view.mode, .pickColor, "holding C doesn't flip back")
+        s.view.release(at: CGPoint(x: 500, y: 500), straight: false)
+        s.key("c")
+        XCTAssertEqual(s.view.mode, .screenshot)
+        XCTAssertTrue(s.view.magnifier.isHidden)
+        XCTAssertEqual(s.view.area, area)
+        XCTAssertEqual(s.view.drawing.items.count, 1, "the finished arrow is still there")
+        XCTAssertNil(s.view.drawing.draft)
+
+        XCTAssertEqual(Session(.ruler).key("c").key("c").view.mode, .ruler)
+        XCTAssertEqual(Session(.pickColor).key("c").view.mode, .pickColor, "nothing to go back to")
+    }
+
+    private func numbers(_ s: Session) -> [Int] { s.view.drawing.items.compactMap { ($0 as? StepAnnotation)?.number } }
+
+    private func center(_ s: Session, _ number: Int) -> CGPoint? {
+        s.view.drawing.items.compactMap { $0 as? StepAnnotation }.first { $0.number == number }?.center
+    }
+
+    /// A selection with steps 100 apart, starting at 200, 300.
+    private func withSteps(_ count: Int) -> Session {
+        let s = Session()
+        s.view.setHasMouse(true, at: CGPoint(x: 100, y: 100))
+        s.drag(100, 100, 1100, 700).key("n")
+        for i in 0..<count { s.click(200 + CGFloat(i) * 100, 300) }
+        s.view.move(to: CGPoint(x: 600, y: 600), straight: false)
+        return s
+    }
+
+    func testStepsCanBeMoved() {
+        let s = withSteps(3), old = CGPoint(x: 300.5, y: 300.5), new = CGPoint(x: 400.5, y: 400.5)
+        XCTAssertTrue(s.view.drawing.showsNextStep)
+        s.drag(305, 302, 405, 402)
+        XCTAssertEqual(center(s, 2), new, "it keeps its distance to the mouse")
+        XCTAssertEqual(numbers(s), [1, 2, 3], "no new one was placed")
+        s.key("z", .command)
+        XCTAssertEqual(center(s, 2), old, "a move is one undo")
+        s.key("z", [.command, .shift])
+        XCTAssertEqual(center(s, 2), new)
+
+        s.drag(400, 400, 401, 401)
+        XCTAssertEqual(center(s, 2), new, "a click that slips a pixel isn't a move")
+        s.drag(400, 400, 1250, 400)
+        XCTAssertEqual(center(s, 2)?.x, 1101, "it can't get lost outside the selection")
+        s.key("z", .command)
+
+        s.view.press(at: CGPoint(x: 400, y: 400))
+        s.view.move(to: CGPoint(x: 500, y: 500), straight: false)
+        s.view.pressKey(code: 53)
+        s.view.release(at: CGPoint(x: 500, y: 500), straight: false)
+        XCTAssertEqual(center(s, 2), new, "Esc puts it back")
+        XCTAssertTrue(s.results.isEmpty)
+
+        let area = s.view.area
+        s.key("n").drag(400, 400, 450, 450) // the tool is put away now
+        XCTAssertEqual(center(s, 2), CGPoint(x: 450.5, y: 450.5))
+        XCTAssertEqual(s.view.area, area)
+        s.drag(700, 600, 710, 610)
+        XCTAssertNotEqual(s.view.area, area, "next to a step, dragging still moves the selection")
+        s.key("a").drag(450, 450, 600, 500)
+        XCTAssertEqual(s.view.drawing.items.count, 4, "arrows can start on a step")
+    }
+
+    func testStepsCanBeErased() {
+        var s = withSteps(4)
+        s.view.rightClick(at: CGPoint(x: 300, y: 300))
+        XCTAssertEqual(numbers(s), [1, 2, 3], "the rest moves up")
+        XCTAssertEqual(s.view.drawing.tool, .step)
+        XCTAssertEqual(s.view.drawing.nextNumber, 4)
+        s.key("z", .command)
+        XCTAssertEqual(numbers(s), [1, 2, 3, 4])
+        s.view.move(to: CGPoint(x: 500, y: 300), straight: false)
+        s.view.pressKey(code: 51)
+        XCTAssertEqual(numbers(s), [1, 2, 3])
+        s.view.rightClick(at: CGPoint(x: 600, y: 600))
+        XCTAssertNil(s.view.drawing.tool, "next to a step it's a step back")
+        s.view.rightClick(at: CGPoint(x: 200, y: 300))
+        XCTAssertEqual(numbers(s), [1, 2], "also without the tool")
+
+        s = withSteps(3)
+        s.key("7").click(500, 300).click(600, 300)
+        s.view.rightClick(at: CGPoint(x: 300, y: 300))
+        XCTAssertEqual(numbers(s), [1, 2, 7, 8], "a gap made on purpose stays")
+
+        s = withSteps(3)
+        s.key("2").click(500, 300)
+        s.view.rightClick(at: CGPoint(x: 300, y: 300))
+        XCTAssertEqual(numbers(s), [1, 3, 2], "there's still a 2")
+    }
+
+    func testStepNumbersCanBeTyped() {
+        let s = withSteps(2)
+        s.key("5").click(400, 300).click(500, 300)
+        XCTAssertEqual(numbers(s), [1, 2, 5, 6])
+        s.key("z", .command).key("z", .command)
+        XCTAssertEqual(s.view.drawing.nextNumber, 5, "undo brings the typed number back")
+        s.key("z", [.command, .shift]).key("z", [.command, .shift])
+
+        s.view.move(to: CGPoint(x: 600, y: 600), straight: false)
+        s.key("4").click(600, 300)
+        XCTAssertEqual(s.view.drawing.nextNumber, 7, "5 and 6 are taken")
+        s.view.move(to: CGPoint(x: 600, y: 600), straight: false)
+        s.key("1").key("2")
+        XCTAssertEqual(s.view.drawing.nextNumber, 12)
+        Thread.sleep(forTimeInterval: 1.1)
+        s.key("3")
+        XCTAssertEqual(s.view.drawing.nextNumber, 3, "after a pause it's a new number")
+
+        s.view.move(to: CGPoint(x: 300, y: 300), straight: false) // the 2
+        s.key("1").key("5")
+        XCTAssertEqual(numbers(s), [1, 15, 5, 6, 4])
+        s.key("z", .command)
+        XCTAssertEqual(numbers(s), [1, 2, 5, 6, 4], "two digits are one change")
+        s.key("2").key("0") // starts with the number it already has
+        XCTAssertEqual(numbers(s), [1, 20, 5, 6, 4])
+        s.key("z", .command)
+        XCTAssertEqual(numbers(s), [1, 2, 5, 6, 4])
+    }
+
+    func testTheNextStepOnlyShowsWhereAClickPlacesIt() {
+        let s = withSteps(2), drawing = s.view.drawing
+        XCTAssertEqual(drawing.preview?.number, 3)
+        XCTAssertEqual(drawing.items.count, 2, "it isn't part of the picture")
+        for (x, y) in [(100, 400), (50, 400), (300, 300)] as [(CGFloat, CGFloat)] { // the edge, outside, a step
+            s.view.move(to: CGPoint(x: x, y: y), straight: false)
+            XCTAssertNil(drawing.preview)
+        }
+        s.view.move(to: CGPoint(x: 600, y: 600), straight: false)
+        s.key("c")
+        XCTAssertNil(drawing.preview, "not in the color picker")
+        s.key("c")
+        XCTAssertNotNil(drawing.preview)
+        s.view.setHasMouse(false)
+        XCTAssertNil(drawing.preview, "not when the mouse is on another screen")
+    }
+
     func testRightClickStepsBackOneThingAtATime() {
         let s = Session()
         s.drag(100, 100, 900, 600).key("a")

@@ -17,8 +17,8 @@ internal static class Shortcuts
         _ => null,
     };
 
-    /// <summary>Undo, redo and the one-letter tool keys.</summary>
-    public static bool Edit(Key key, ModifierKeys mods, ToolStrip tools, AnnotationCanvas canvas)
+    /// <summary>Undo, redo, the one-letter tool keys, and the keys for numbered steps.</summary>
+    public static bool Edit(Key key, ModifierKeys mods, ToolStrip tools, AnnotationCanvas canvas, bool isRepeat)
     {
         switch (key, mods)
         {
@@ -26,6 +26,9 @@ internal static class Shortcuts
             case (Key.Y, Ctrl) or (Key.Z, Ctrl | Shift): canvas.Redo(); return true;
         }
         if (mods != None) return false;
+        if (key is Key.Delete or Key.Back) return canvas.EraseStep();
+        int digit = key is >= Key.D0 and <= Key.D9 ? key - Key.D0 : key is >= Key.NumPad0 and <= Key.NumPad9 ? key - Key.NumPad0 : -1;
+        if (digit >= 0) return isRepeat || canvas.TypeDigit(digit);
         foreach (var tool in ToolStrip.Tools)
             if (tool.Key == key) { tools.Toggle(tool.Tool); return true; }
         return false;

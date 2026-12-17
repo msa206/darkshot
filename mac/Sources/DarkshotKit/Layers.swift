@@ -84,7 +84,7 @@ final class LabelView: OverlayLayerView {
     override func draw(_ dirtyRect: NSRect) { Theme.pill(text, at: .zero) }
 }
 
-/// Zoomed-in pixels around the cursor, with the size or position and the color under the crosshair.
+/// Zoomed-in pixels around the cursor, with the color under the crosshair, and the size while measuring.
 final class MagnifierView: OverlayLayerView {
     static let size = CGSize(width: 130, height: 172)
     private static let cells = 15, cell: CGFloat = 8, pad: CGFloat = 5
@@ -92,18 +92,15 @@ final class MagnifierView: OverlayLayerView {
     private let picture: PixelBuffer
     private var at = PxPoint(x: 0, y: 0)
     private var measured: String?
-    private var colorFirst = false
 
     init(_ picture: PixelBuffer) {
         self.picture = picture
         super.init(frame: CGRect(origin: .zero, size: Self.size))
     }
 
-    /// - Parameters:
-    ///   - measured: the selection size while dragging, or nil to show the position.
-    ///   - colorFirst: the color picker wants the color big; everything else wants the size.
-    func show(_ at: PxPoint, measured: String?, colorFirst: Bool) {
-        (self.at, self.measured, self.colorFirst) = (at, measured, colorFirst)
+    /// - Parameter measured: the size while measuring, or nil in the color picker, which shows the color big instead.
+    func show(_ at: PxPoint, measured: String?) {
+        (self.at, self.measured) = (at, measured)
         needsDisplay = true
     }
 
@@ -139,9 +136,9 @@ final class MagnifierView: OverlayLayerView {
         c.restoreGState()
 
         let color = picture.color(at: at), x = zoom.minX + 4, y = zoom.maxY + 4
-        Theme.label(colorFirst ? color.hex : measured ?? "\(at.x), \(at.y)", size: 13, bold: true).draw(at: CGPoint(x: x, y: y))
+        Theme.label(measured ?? color.hex, size: 13, bold: true).draw(at: CGPoint(x: x, y: y))
         color.nsColor.setFill()
-        if colorFirst {
+        if measured == nil {
             Theme.label("\(color.red), \(color.green), \(color.blue)", size: 11, color: Theme.muted).draw(at: CGPoint(x: x, y: y + 18))
             let swatch = NSBezierPath(roundedRect: CGRect(x: zoom.maxX - 30, y: y + 3, width: 26, height: 26), xRadius: 5, yRadius: 5)
             swatch.fill()

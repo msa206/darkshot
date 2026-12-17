@@ -15,6 +15,7 @@ final class Overlay {
         for (shot, view, _) in screens {
             view.onFinish = { [weak self] in self?.onFinish(shot, $0) }
             view.onSelect = { [weak self, weak view] in self?.screens.forEach { if $0.view !== view { $0.view.clearSelection() } } }
+            view.onSwitch = { [weak self, weak view] mode in self?.screens.forEach { if $0.view !== view { $0.view.setMode(mode) } } }
         }
     }
 

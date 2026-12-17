@@ -252,6 +252,189 @@ public class OverlayTests
     });
 
     [TestMethod]
+    public void C_opens_the_color_picker_and_goes_back() => Ui.Run(() =>
+    {
+        using (var s = new Session())
+        {
+            s.Drag(100, 100, 900, 600, release: false);
+            Assert.IsFalse(s.View.ShowsMagnifier, "not while selecting");
+            s.View.PointerUp(new(900, 600));
+            s.Press(Key.A).Drag(300, 300, 500, 400);
+            var area = s.View.Area;
+            s.View.PointerDown(new(300, 450)); // halfway through another arrow
+            s.View.PointerMove(new(500, 500));
+            s.Press(Key.C);
+            Assert.AreEqual((OverlayMode.PickColor, true), (s.View.Mode, s.View.ShowsMagnifier));
+            s.View.KeyPress(Key.C, ModifierKeys.None, isRepeat: true);
+            Assert.AreEqual(OverlayMode.PickColor, s.View.Mode, "holding C doesn't flip back");
+            s.View.PointerUp(new(500, 500));
+            s.Press(Key.C);
+            Assert.AreEqual((OverlayMode.Screenshot, false), (s.View.Mode, s.View.ShowsMagnifier));
+            Assert.AreEqual((area, 1), (s.View.Area, s.View.Annotations.Items.Count), "the selection and the finished arrow are still there");
+            s.Snapshot("overlay-10-back-from-color", Left);
+        }
+        using (var s = new Session(OverlayMode.Ruler)) Assert.AreEqual(OverlayMode.Ruler, s.Press(Key.C).Press(Key.C).View.Mode);
+        using (var s = new Session(OverlayMode.PickColor)) Assert.AreEqual(OverlayMode.PickColor, s.Press(Key.C).View.Mode, "nothing to go back to");
+    });
+
+    private static int[] Steps(Session s) => [.. s.View.Annotations.Items.OfType<StepAnnotation>().Select(a => a.Number)];
+
+    /// <summary>A selection with steps 100 apart, starting at 200, 300.</summary>
+    private static Session WithSteps(int count)
+    {
+        var s = new Session();
+        s.Drag(100, 100, 1100, 700).Press(Key.N);
+        for (int i = 0; i < count; i++) s.Click(200 + i * 100, 300);
+        s.View.PointerMove(new(600, 600));
+        return s;
+    }
+
+    [TestMethod]
+    public void Steps_can_be_moved() => Ui.Run(() =>
+    {
+        using var s = WithSteps(3);
+        var canvas = s.View.Annotations;
+        StepAnnotation Second() => canvas.Items.OfType<StepAnnotation>().Single(a => a.Number == 2);
+        Assert.AreEqual((Cursors.None, true), (s.View.Cursor, canvas.ShowsNextStep), "the next step is the pointer");
+
+        s.View.PointerMove(new(305, 302));
+        Assert.AreEqual((Cursors.Hand, false), (s.View.Cursor, canvas.ShowsNextStep));
+        var before = Second().Center;
+        s.Drag(305, 302, 405, 402);
+        Assert.AreEqual(before + new Vector(100, 100), Second().Center, "it keeps its distance to the mouse");
+        CollectionAssert.AreEqual(new[] { 1, 2, 3 }, Steps(s), "no new one was placed");
+        s.Press(Key.Z, ModifierKeys.Control);
+        Assert.AreEqual(before, Second().Center, "a move is one undo");
+        s.Press(Key.Y, ModifierKeys.Control);
+        Assert.AreEqual(before + new Vector(100, 100), Second().Center);
+
+        s.Drag(400, 400, 401, 401);
+        Assert.AreEqual(before + new Vector(100, 100), Second().Center, "a click that slips a pixel isn't a move");
+        s.Drag(400, 400, 1250, 400);
+        Assert.AreEqual(s.View.Area!.Value.Right, Second().Center.X, "it can't get lost outside the selection");
+        s.Press(Key.Z, ModifierKeys.Control);
+
+        s.Drag(400, 400, 500, 500, release: false).Press(Key.Escape);
+        s.View.PointerUp(new(500, 500));
+        Assert.AreEqual((before + new Vector(100, 100), 0), (Second().Center, s.Results.Count), "Esc puts it back");
+
+        var area = s.View.Area;
+        s.Press(Key.N).Drag(400, 400, 450, 450); // the tool is put away now
+        Assert.AreEqual((before + new Vector(150, 150), area), (Second().Center, s.View.Area));
+        s.Drag(700, 600, 710, 610);
+        Assert.AreNotEqual(area, s.View.Area, "next to a step, dragging still moves the selection");
+        s.Press(Key.Z, ModifierKeys.Control);
+
+        s.Press(Key.A).Drag(400, 400, 600, 500);
+        Assert.AreEqual((4, before + new Vector(100, 100)), (canvas.Items.Count, Second().Center), "arrows can start on a step");
+        s.Press(Key.A).Click(400, 400);
+        s.View.PointerDown(new(400, 400), clicks: 2);
+        Assert.AreEqual(OverlayAction.Copy, s.Results.Single().Action);
+    });
+
+    [TestMethod]
+    public void Steps_can_be_erased() => Ui.Run(() =>
+    {
+        using (var s = WithSteps(4))
+        {
+            s.View.RightClick(new(300, 300));
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, Steps(s), "the rest moves up");
+            Assert.AreEqual((Tool.Step, 4), (s.View.Annotations.Tool, s.View.Annotations.NextNumber));
+            s.Press(Key.Z, ModifierKeys.Control);
+            CollectionAssert.AreEqual(new[] { 1, 2, 3, 4 }, Steps(s));
+            s.View.PointerMove(new(500, 300));
+            s.Press(Key.Delete);
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, Steps(s));
+            s.View.PointerMove(new(600, 600));
+            s.Press(Key.Delete);
+            CollectionAssert.AreEqual(new[] { 1, 2, 3 }, Steps(s), "nothing under the mouse");
+            s.View.RightClick(new(600, 600));
+            Assert.AreEqual(Tool.None, s.View.Annotations.Tool, "next to a step it's a step back");
+            s.View.RightClick(new(200, 300));
+            CollectionAssert.AreEqual(new[] { 1, 2 }, Steps(s), "also without the tool");
+        }
+        using (var s = WithSteps(3)) // 1 2 3 7 8
+        {
+            s.Press(Key.D7).Click(500, 300).Click(600, 300);
+            s.View.RightClick(new(300, 300));
+            CollectionAssert.AreEqual(new[] { 1, 2, 7, 8 }, Steps(s), "a gap made on purpose stays");
+        }
+        using (var s = WithSteps(3)) // 1 2 3 2
+        {
+            s.Press(Key.D2).Click(500, 300);
+            s.View.RightClick(new(300, 300));
+            CollectionAssert.AreEqual(new[] { 1, 3, 2 }, Steps(s), "there's still a 2");
+        }
+    });
+
+    [TestMethod]
+    public void Step_numbers_can_be_typed() => Ui.Run(() =>
+    {
+        using (var s = WithSteps(2))
+        {
+            var canvas = s.View.Annotations;
+            s.Press(Key.D5).Click(400, 300).Click(500, 300);
+            CollectionAssert.AreEqual(new[] { 1, 2, 5, 6 }, Steps(s));
+            s.Press(Key.Z, ModifierKeys.Control).Press(Key.Z, ModifierKeys.Control);
+            Assert.AreEqual(5, canvas.NextNumber, "undo brings the typed number back");
+            s.Press(Key.Y, ModifierKeys.Control).Press(Key.Y, ModifierKeys.Control);
+
+            s.View.PointerMove(new(600, 600));
+            s.Press(Key.NumPad4).Click(600, 300);
+            Assert.AreEqual(7, canvas.NextNumber, "5 and 6 are taken");
+            s.View.PointerMove(new(600, 600));
+            s.Press(Key.D1).Press(Key.D2);
+            Assert.AreEqual(12, canvas.NextNumber);
+            Ui.Settle(1100);
+            s.Press(Key.D3);
+            Assert.AreEqual(3, canvas.NextNumber, "after a pause it's a new number");
+
+            s.View.PointerMove(new(300, 300)); // the 2
+            s.Press(Key.D1).Press(Key.D5);
+            CollectionAssert.AreEqual(new[] { 1, 15, 5, 6, 4 }, Steps(s));
+            s.Press(Key.Z, ModifierKeys.Control);
+            CollectionAssert.AreEqual(new[] { 1, 2, 5, 6, 4 }, Steps(s), "two digits are one change");
+            s.Press(Key.D2).Press(Key.D0); // starts with the number it already has
+            CollectionAssert.AreEqual(new[] { 1, 20, 5, 6, 4 }, Steps(s));
+            s.Press(Key.Z, ModifierKeys.Control);
+            CollectionAssert.AreEqual(new[] { 1, 2, 5, 6, 4 }, Steps(s));
+            s.View.KeyPress(Key.D9, ModifierKeys.None, isRepeat: true);
+            CollectionAssert.AreEqual(new[] { 1, 2, 5, 6, 4 }, Steps(s), "holding a key doesn't type it again");
+
+            s.Drag(300, 300, 350, 350, release: false).Press(Key.D8);
+            s.View.PointerMove(new(400, 400));
+            s.View.PointerUp(new(400, 400));
+            CollectionAssert.AreEqual(new[] { 1, 2, 5, 6, 4 }, Steps(s), "not during a drag");
+        }
+        using (var s = WithSteps(1))
+        {
+            s.Press(Key.N).Press(Key.D5); // the tool is put away, and the mouse isn't on a step
+            Assert.AreEqual(2, s.View.Annotations.NextNumber);
+        }
+    });
+
+    [TestMethod]
+    public void The_next_step_only_shows_where_a_click_places_it() => Ui.Run(() =>
+    {
+        using var s = WithSteps(2);
+        var canvas = s.View.Annotations;
+        s.Press(Key.D7).Snapshot("overlay-12-next-step", Left);
+        Assert.AreEqual(2, canvas.Items.Count, "it isn't part of the picture");
+        foreach (var (x, y, where) in new[] { (100, 400, "the edge"), (50, 400, "outside"), (300, 300, "a step") })
+        {
+            s.View.PointerMove(new(x, y));
+            Assert.AreEqual((false, false), (canvas.ShowsNextStep, s.View.Cursor == Cursors.None), where);
+        }
+        s.View.PointerMove(new(600, 600));
+        s.Press(Key.C);
+        Assert.AreEqual((false, false), (canvas.ShowsNextStep, s.View.Cursor == Cursors.None), "the color picker");
+        s.Press(Key.C);
+        Assert.IsTrue(canvas.ShowsNextStep);
+        s.Press(Key.A);
+        Assert.AreEqual((false, Cursors.Cross), (canvas.ShowsNextStep, s.View.Cursor));
+    });
+
+    [TestMethod]
     public void Measuring() => Ui.Run(() =>
     {
         using (var s = new Session(OverlayMode.Ruler))
@@ -303,6 +486,7 @@ public class OverlayTests
             s.Snapshot("overlay-5-whole-monitor", Left);
         }
         using (var s = new Session(OverlayMode.PickColor)) { s.View.PointerMove(new(900, 660)); s.View.SetMode(OverlayMode.PickColor); s.Snapshot("overlay-6-color", Left); }
+        using (var s = new Session()) { s.View.PointerMove(new(900, 660)); s.Press(Key.C).Snapshot("overlay-11-color-from-screenshot", Left); }
         using (var s = new Session(OverlayMode.Ruler)) { s.View.PointerMove(new(2400, 960)); s.View.SetMode(OverlayMode.Ruler); s.Snapshot("overlay-7-ruler", Right); }
         using (var s = new Session(OverlayMode.Ruler)) s.Drag(120, 180, 640, 420).Snapshot("overlay-8-ruler-box", Left);
         using (var s = new Session())

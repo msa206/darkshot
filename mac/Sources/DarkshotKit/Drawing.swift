@@ -56,9 +56,24 @@ final class Drawing {
     /// How many picture pixels a "point" is, so a 4 looks the same on every screen.
     var scale: CGFloat
 
+    /// Everything undo brings back.
+    private struct State { let items: [Annotation], typedNext: Int? }
+
+    /// The step being dragged: where it was, where it is now, and where the mouse took it.
+    private struct Held { let before: StepAnnotation; var now: StepAnnotation; let from: CGPoint }
+
+    /// The last digit, in case more follow. Without a step, it was for the next one.
+    private struct Typed { let before: StepAnnotation?, after: StepAnnotation?, number: Int, time: Date }
+
     private(set) var items: [Annotation] = []
     private(set) var draft: Annotation?
-    private var undone: [Annotation] = []
+    /// The step that a click would place. Shown faded, and never part of the picture.
+    private(set) var preview: StepAnnotation?
+    private var past: [State] = [], future: [State] = []
+    private var held: Held?
+    private var typed: Typed?
+    /// The number typed for the next step, until it's placed.
+    private var typedNext: Int?
     private var ink: RGB
     private var marker = RGB(0xFFE000)
 
@@ -71,18 +86,31 @@ final class Drawing {
         (self.picture, self.ink, self.scale) = (picture, ink, scale)
     }
 
-    var canUndo: Bool { !items.isEmpty }
-    var canRedo: Bool { !undone.isEmpty }
+    var canUndo: Bool { !past.isEmpty }
+    var canRedo: Bool { !future.isEmpty }
 
     var tool: Tool? {
-        didSet { if tool != oldValue { onChange() } }
+        didSet {
+            guard tool != oldValue else { return }
+            updatePreview()
+            onChange()
+        }
     }
+
+    /// Where the mouse is, or nil when a click wouldn't land on the picture. Whoever shows the drawing keeps this up to date.
+    var pointer: CGPoint? {
+        didSet { if pointer != oldValue { updatePreview() } }
+    }
+
+    /// Steps can't be dragged out of this part, or out of the picture when it's nil.
+    var limits: CGRect?
 
     /// The highlighter remembers its own color, because red ink and a yellow marker is what people want.
     var color: RGB {
         get { tool == .highlighter ? marker : ink }
         set {
             if tool == .highlighter { marker = newValue } else { ink = newValue }
+            updatePreview()
             onChange()
         }
     }
@@ -90,7 +118,9 @@ final class Drawing {
     var size = 4 {
         didSet {
             size = max(Self.sizes.lowerBound, min(size, Self.sizes.upperBound))
-            if size != oldValue { onChange() }
+            guard size != oldValue else { return }
+            updatePreview()
+            onChange()
         }
     }
 
@@ -101,9 +131,18 @@ final class Drawing {
     // MARK: The mouse, in picture pixels
 
     func press(_ p: CGPoint) {
+        if let step = step(at: p) {
+            held = Held(before: step, now: step, from: p)
+            updatePreview()
+            return
+        }
         let line = CGFloat(size) * scale
         switch tool {
-        case .step: add(StepAnnotation(center: p, number: items.filter { $0 is StepAnnotation }.count + 1, color: color, radius: (8 + CGFloat(size) * 1.5) * scale))
+        case .step:
+            let step = nextStep(at: p)
+            remember()
+            typedNext = nil
+            show(items + [step])
         case .arrow: draft = ArrowAnnotation(start: p, color: color, width: line)
         case .box: draft = BoxAnnotation(start: p, color: color, width: line)
         case .line: draft = LineAnnotation(start: p, color: color, width: line)
@@ -115,6 +154,7 @@ final class Drawing {
     }
 
     func drag(_ p: CGPoint, straight: Bool) {
+        if held != nil { moveHeld(to: p); return }
         guard let draft else { return }
         onRedraw(draft.bounds)
         draft.drag(to: p, straight: straight)
@@ -122,14 +162,26 @@ final class Drawing {
     }
 
     func release(_ p: CGPoint, straight: Bool) {
+        if held != nil {
+            moveHeld(to: p)
+            held = nil
+            updatePreview()
+            return
+        }
         guard let finished = draft else { return }
         finished.drag(to: p, straight: straight)
         cancelDraft()
         if !finished.isEmpty { add(finished) }
     }
 
+    /// Drops what's being drawn, or puts the step being dragged back.
     @discardableResult
     func cancelDraft() -> Bool {
+        if let held {
+            self.held = nil
+            if held.now !== held.before, let state = past.popLast() { restore(state) } else { updatePreview() }
+            return true
+        }
         guard let dropped = draft else { return false }
         draft = nil
         onRedraw(dropped.bounds)
@@ -139,23 +191,137 @@ final class Drawing {
     // MARK: The list
 
     func add(_ item: Annotation) {
-        items.append(item)
-        undone.removeAll()
-        onRedraw(item.bounds)
-        onChange()
+        remember()
+        show(items + [item])
+    }
+
+    private var current: State { State(items: items, typedNext: typedNext) }
+
+    /// Call this before changing the items.
+    private func remember() {
+        past.append(current)
+        future.removeAll()
+        typed = nil
+    }
+
+    private func restore(_ state: State) {
+        (typedNext, typed, held) = (state.typedNext, nil, nil)
+        show(state.items)
     }
 
     func undo() {
-        guard let item = items.popLast() else { return }
-        undone.append(item)
-        onRedraw(item.bounds)
-        onChange()
+        guard let state = past.popLast() else { return }
+        future.append(current)
+        restore(state)
     }
 
     func redo() {
-        guard let item = undone.popLast() else { return }
-        items.append(item)
-        onRedraw(item.bounds)
+        guard let state = future.popLast() else { return }
+        past.append(current)
+        restore(state)
+    }
+
+    /// Swaps the items, and redraws only what's different.
+    private func show(_ next: [Annotation]) {
+        let before = items
+        items = next
+        for item in before where !next.contains(where: { $0 === item }) { onRedraw(item.bounds) }
+        for item in next where !before.contains(where: { $0 === item }) { onRedraw(item.bounds) }
+        updatePreview()
         onChange()
+    }
+
+    // MARK: Numbered steps
+
+    private var steps: [StepAnnotation] { items.compactMap { $0 as? StepAnnotation } }
+
+    /// The placed step under the mouse, or the one being dragged. Other tools draw over steps instead.
+    var pointedStep: StepAnnotation? { held?.now ?? pointer.flatMap { step(at: $0) } }
+
+    /// True while the next step follows the mouse. It's the mouse pointer then.
+    var showsNextStep: Bool { preview != nil }
+
+    /// The typed number, or else the first one that's free after the last step placed.
+    var nextNumber: Int {
+        if let typedNext { return typedNext }
+        let taken = steps.map(\.number)
+        var next = (taken.last ?? 0) + 1
+        while taken.contains(next) { next += 1 }
+        return next
+    }
+
+    private func nextStep(at p: CGPoint) -> StepAnnotation {
+        StepAnnotation(center: p, number: nextNumber, color: color, radius: (8 + CGFloat(size) * 1.5) * scale)
+    }
+
+    private func step(at p: CGPoint) -> StepAnnotation? {
+        tool == nil || tool == .step ? steps.last { $0.contains(p) } : nil
+    }
+
+    private func updatePreview() {
+        let before = preview
+        if tool == .step, let pointer, pointedStep == nil { preview = nextStep(at: pointer) } else { preview = nil }
+        if let before { onRedraw(before.bounds) }
+        if let preview { onRedraw(preview.bounds) }
+    }
+
+    private func moveHeld(to p: CGPoint) {
+        guard let held else { return }
+        let dx = p.x - held.from.x, dy = p.y - held.from.y
+        if held.now === held.before {
+            if hypot(dx, dy) < 3 * scale { return } // a click that slipped a little
+            remember()
+        }
+        let area = limits ?? picture.bounds.cgRect, center = held.before.center
+        let moved = held.before.moved(to: CGPoint(x: min(max(center.x + dx, area.minX), area.maxX), y: min(max(center.y + dy, area.minY), area.maxY)))
+        self.held?.now = moved
+        show(items.map { item -> Annotation in item === held.now ? moved : item })
+    }
+
+    /// Removes the step under the mouse. The ones that count on from it move up, so 1 2 3 4 without the 2 is 1 2 3.
+    /// Numbers after a gap stay as they are, because that gap was made on purpose.
+    @discardableResult
+    func eraseStep() -> Bool {
+        guard let step = pointedStep else { return false }
+        remember()
+        held = nil
+        let rest = items.filter { $0 !== step }, taken = Set(rest.compactMap { ($0 as? StepAnnotation)?.number })
+        var last = step.number
+        if !taken.contains(last) { while taken.contains(last + 1) { last += 1 } }
+        show(rest.map { item -> Annotation in
+            guard let other = item as? StepAnnotation, other.number > step.number, other.number <= last else { return item }
+            return other.renumbered(other.number - 1)
+        })
+        return true
+    }
+
+    /// Changes the number under the mouse, or else the next one. Digits typed quickly make one number.
+    @discardableResult
+    func typeDigit(_ digit: Int) -> Bool {
+        let step = pointedStep
+        guard step != nil || tool == .step else { return false }
+        if held != nil { return true } // not halfway through a drag
+
+        let time = Date()
+        var before = step, number = digit
+        if let typed, typed.after === step, typed.number < 100, time.timeIntervalSince(typed.time) < 1 {
+            (before, number) = (typed.before, typed.number * 10 + digit)
+            if step !== before, let state = past.popLast() { restore(state) } // "1" and then "2" is one change, to 12
+        }
+
+        var after = before
+        if let old = before {
+            if old.number != number {
+                let changed = old.renumbered(number)
+                remember()
+                show(items.map { item -> Annotation in item === old ? changed : item })
+                after = changed
+            }
+        } else {
+            typedNext = number
+            updatePreview()
+        }
+        typed = Typed(before: before, after: after, number: number, time: time)
+        return true
     }
 }
