@@ -32,7 +32,7 @@ func until(_ seconds: Double, _ done: () -> Bool) -> Double? {
 
 // MARK: Keyboard and mouse
 
-let keys: [Character: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "b": 11, "r": 15, "t": 17, "2": 19, "l": 37, "n": 45, "m": 46, "p": 35, "g": 5, "k": 40, " ": 49]
+let keys: [Character: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "b": 11, "r": 15, "t": 17, "2": 19, "5": 23, "l": 37, "n": 45, "m": 46, "p": 35, "g": 5, "k": 40, " ": 49]
 let esc: CGKeyCode = 53
 func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
     for down in [true, false] {
@@ -55,6 +55,7 @@ func send(_ type: CGEventType, _ p: CGPoint, clicks: Int64 = 1) {
 }
 func move(_ x: Double, _ y: Double) { send(.mouseMoved, CGPoint(x: x - 1, y: y)); send(.mouseMoved, CGPoint(x: x, y: y)); wait(0.08) }
 func click(_ x: Double, _ y: Double) { move(x, y); send(.leftMouseDown, mouse); wait(0.04); send(.leftMouseUp, mouse); wait(0.2) }
+func rightClick(_ x: Double, _ y: Double) { move(x, y); send(.rightMouseDown, mouse); wait(0.04); send(.rightMouseUp, mouse); wait(0.2) }
 func drag(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double) {
     move(x1, y1)
     send(.leftMouseDown, mouse)
@@ -124,7 +125,7 @@ func different(_ full: NSBitmapImageRep, _ part: NSBitmapImageRep, _ ox: Int, _ 
 
 // MARK: The test
 
-DispatchQueue.global().asyncAfter(deadline: .now() + 300) { log("FAIL  took too long"); shell("screencapture -x '\(out.path)/99-stuck.png'"); exit(2) }
+DispatchQueue.global().asyncAfter(deadline: .now() + 400) { log("FAIL  took too long"); shell("screencapture -x '\(out.path)/99-stuck.png'"); exit(2) }
 if CommandLine.arguments.count > 3 { // just one look, before Darkshot has its permission
     shell("open /Applications/Darkshot.app >/dev/null 2>&1")
     wait(3); shot("90-no-permission")
@@ -185,6 +186,34 @@ let path = board.string(forType: .string) ?? ""
 check("copy path gives a real file", didCopyPath && FileManager.default.fileExists(atPath: path), path)
 try? FileManager.default.copyItem(atPath: path, toPath: out.appendingPathComponent("07-annotated-result.png").path)
 
+// Numbered steps
+/// Is there a step here? Looks next to the digit, for anything that isn't on the page itself.
+func hasStep(_ now: NSBitmapImageRep?, _ x: Int, _ y: Int) -> Bool {
+    guard let a = now?.colorAt(x: x - 10, y: y), let b = before.colorAt(x: x - 10, y: y) else { return false }
+    return abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent) > 0.2
+}
+openOverlay("overlay for steps", "2", [.maskCommand, .maskShift])
+drag(120, 120, 800, 580)
+press("n"); for x in [200.0, 280, 360, 440] { click(x, 400) }
+move(600, 300)
+var steps = shot("07-steps-1234-next-5")
+check("steps are placed", [200, 280, 360, 440].allSatisfy { hasStep(steps, $0, 400) })
+check("the next step follows the mouse", hasStep(steps, 600, 300))
+drag(280, 400, 280, 500); move(600, 300)
+steps = shot("07-steps-2-moved")
+check("a step can be dragged", hasStep(steps, 280, 500) && !hasStep(steps, 280, 400))
+rightClick(360, 400); move(600, 300)
+steps = shot("07-steps-3-erased")
+check("right-click erases a step", isOpen(overlay) && !hasStep(steps, 360, 400) && hasStep(steps, 440, 400))
+move(200, 400); press(CGKeyCode(51)); move(600, 300)
+steps = shot("07-steps-1-erased")
+check("Delete erases a step", isOpen(overlay) && !hasStep(steps, 200, 400))
+press("5"); click(600, 300); move(440, 400); press("2"); press("5"); move(680, 300)
+shot("07-steps-typed-5-and-25")
+press("c"); move(690, 300); shot("07-steps-color-picker"); press("c")
+check("C goes back", isOpen(overlay))
+press(esc); wait(0.4)
+
 // Save, cancel
 let count = savedFiles().count
 openOverlay("opens again", "2", [.maskCommand, .maskShift])
@@ -226,6 +255,12 @@ func scroll(_ name: String, _ x1: Double, _ y1: Double, _ x2: Double, _ y2: Doub
     guard isOpen("Scrolling capture") else { check("scroll \(name)", false, "no editor"); shot("21-\(name)-failed"); press(esc); wait(0.5); return }
     wait(1.2); shot("21-\(name)-editor")
     check("editor is in front", inFront() == "Darkshot", inFront())
+    if stopAfter == nil, let w = windows("Darkshot").first(where: { $0.name.hasPrefix("Scrolling capture") })?.frame {
+        press("n"); for dx in [-120.0, -40, 40] { click(w.midX + dx, w.midY) }
+        move(w.midX, w.midY + 120); shot("21-\(name)-editor-steps-123")
+        drag(w.midX - 40, w.midY, w.midX - 40, w.midY + 80)
+        rightClick(w.midX - 120, w.midY); move(w.midX, w.midY + 120); shot("21-\(name)-editor-steps-1-erased-2-moved")
+    }
     let did = copied { press("c", .maskCommand) }
     wait(0.5)
     let tall = did ? board.data(forType: .png) : nil
