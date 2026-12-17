@@ -137,14 +137,15 @@ final class MagnifierView: OverlayLayerView {
 
         let color = picture.color(at: at), x = zoom.minX + 4, y = zoom.maxY + 4
         Theme.label(measured ?? color.hex, size: 13, bold: true).draw(at: CGPoint(x: x, y: y))
-        color.nsColor.setFill()
         if measured == nil {
             Theme.label("\(color.red), \(color.green), \(color.blue)", size: 11, color: Theme.muted).draw(at: CGPoint(x: x, y: y + 18))
             let swatch = NSBezierPath(roundedRect: CGRect(x: zoom.maxX - 30, y: y + 3, width: 26, height: 26), xRadius: 5, yRadius: 5)
+            color.nsColor.setFill() // after the labels, because drawing text changes it
             swatch.fill()
             swatch.stroke()
         } else {
             let swatch = NSBezierPath(roundedRect: CGRect(x: x + 0.5, y: y + 21.5, width: 9, height: 9), xRadius: 2, yRadius: 2)
+            color.nsColor.setFill()
             swatch.fill()
             swatch.stroke()
             Theme.label(color.hex, size: 11, color: Theme.muted).draw(at: CGPoint(x: x + 15, y: y + 18))

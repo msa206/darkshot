@@ -155,6 +155,16 @@ final class OverlayTests: XCTestCase {
         XCTAssertEqual(Session(.pickColor).key("c").view.mode, .pickColor, "nothing to go back to")
     }
 
+    func testTheMagnifierShowsASampleOfTheColor() {
+        let s = Session(.pickColor), button = PxPoint(x: 890, y: 658), size = MagnifierView.size
+        for (measured, x, y) in [(nil, 108, 145), ("140 × 36", 14, 155)] as [(String?, Int, Int)] {
+            s.view.magnifier.show(button, measured: measured)
+            let shown = PixelBuffer(width: Int(size.width), height: Int(size.height), fill: 0xFFFFFF)
+            shown.draw { _ in s.view.magnifier.draw(s.view.magnifier.bounds) }
+            XCTAssertEqual(shown.color(at: PxPoint(x: x, y: y)).hex, "#2F6FEB")
+        }
+    }
+
     private func numbers(_ s: Session) -> [Int] { s.view.drawing.items.compactMap { ($0 as? StepAnnotation)?.number } }
 
     private func center(_ s: Session, _ number: Int) -> CGPoint? {
