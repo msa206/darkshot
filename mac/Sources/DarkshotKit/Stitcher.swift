@@ -20,6 +20,9 @@ final class Stitcher {
     private var heldShift = 0
     private var isLost = false
 
+    /// The page looks exactly the same at every position. Some apps redraw text slightly differently.
+    private var isExact = false
+
     /// The lowest frame so far. The result ends with its bottom half, also when the page went back up since.
     private var furthest: Frame?
 
@@ -59,8 +62,9 @@ final class Stitcher {
     /// - Parameters:
     ///   - expected: how far the page should have moved, if known. Only used when the frames themselves can't tell.
     ///   - settled: false while the page is still moving. Rows are then only taken when waiting longer would lose them.
+    ///   - isEnd: the user is done, so there won't be a better frame than this one.
     /// - Returns: what the page did since the previous frame. After lost, going back to a place it has seen picks it up again.
-    func add(_ picture: PixelBuffer, expected: Int = 0, settled: Bool = true) -> Step {
+    func add(_ picture: PixelBuffer, expected: Int = 0, settled: Bool = true, isEnd: Bool = false) -> Step {
         let next = Frame(picture, strips: strips, usableWidth: usableWidth)
         guard let old = last else {
             (last, furthest) = (next, next)
@@ -70,10 +74,10 @@ final class Stitcher {
         }
 
         // Compare with the frame just before it. In a table of identical rows, only that tells which way the page went.
-        guard let moved = findShift(held ?? old, next, guess: expected != 0 ? expected : lastShift) else { isLost = true; return .lost }
+        guard let moved = follow(held ?? old, next, expected: expected) else { isLost = true; return .lost }
         // Coming back after losing track: wait for a good overlap, or the bottom of the last frame is used up to where things
-        // float over it. Unless the page stops here.
-        if isLost && !settled && Double(abs(moved)) > Double(height) * 0.5 { return .lost }
+        // float over it.
+        if isLost && !isEnd && Double(abs(moved)) > Double(height) * 0.5 { return .lost }
         isLost = false
         if moved != 0 { lastShift = moved }
         // Use the one before while it's still in reach, and when it's the lowest point before going back up.
@@ -169,6 +173,77 @@ final class Stitcher {
     }
 
     // MARK: How far did it move
+
+    /// How far the page moved since the previous frame, or nil when that's not certain. After a jump, and to find the way
+    /// back, rows have to match from side to side: in a long page there's always another place that looks a bit like this one.
+    private func follow(_ a: Frame, _ b: Frame, expected: Int) -> Int? {
+        if let sure = findSameRows(a, b) {
+            if sure != 0 { isExact = true }
+            return sure
+        }
+        if isLost { return isExact ? nil : findSimilarRows(a, b) }
+
+        guard let shift = findShift(a, b, guess: expected != 0 ? expected : lastShift) else { return nil }
+        if expected == 0 && Double(abs(shift)) > Double(height) * 0.35 { return nil }
+        // An image that loads changes one part of the page. With something different in nearly every row, it's another place.
+        let rows = countRows(a, b, shift)
+        return (shift == 0 ? hasMoved : isExact) && rows.run < min(24, rows.total / 4) ? nil : shift
+    }
+
+    /// The distance where the most rows match, as long as most of the rows in both frames do.
+    private func findSameRows(_ a: Frame, _ b: Frame) -> Int? {
+        let votes = countLandmarks(a, b).votes
+        let popular = votes.indices.filter { votes[$0] > 0 }.sorted { votes[$0] > votes[$1] }.prefix(8)
+        var best = 0, most = 0
+        for d in [0] + popular.map({ $0 - height }) {
+            let rows = countRows(a, b, d)
+            let enough = isLost || Double(abs(d)) > Double(height) * 0.35 ? 24 : 8
+            if rows.same >= enough && Double(rows.same) >= Double(rows.total) * 0.6 && rows.same > most { (best, most) = (d, rows.same) }
+        }
+        return most > 0 ? best : nil
+    }
+
+    /// The same for apps that redraw text slightly differently at every position. Only when no other place fits too.
+    private func findSimilarRows(_ a: Frame, _ b: Frame) -> Int? {
+        var best = 0, most = 0, lowest = height, highest = -height
+        for d in (1 - height)..<height {
+            let rows = countRows(a, b, d, tolerance: 6)
+            if rows.same < 24 || Double(rows.same) < Double(rows.total) * 0.6 { continue }
+            (lowest, highest) = (min(lowest, d), max(highest, d))
+            if rows.same > most { (best, most) = (d, rows.same) }
+        }
+        return most > 0 && highest - best <= 3 && best - lowest <= 3 ? best : nil
+    }
+
+    /// Of the rows with something in them, how many look the same from side to side when the page moved this far, and how
+    /// many of those follow each other. Leaves out what doesn't scroll along.
+    /// - Parameter tolerance: the difference in brightness that still counts as the same.
+    private func countRows(_ a: Frame, _ b: Frame, _ shift: Int, tolerance: Float = 0) -> (same: Int, total: Int, run: Int) {
+        // Until the page has moved once, anything that's the same in both frames may be a sticky header.
+        func isFixed(_ i: Int) -> Bool { hasMoved ? stuck[i] : a.hash[i] == b.hash[i] }
+
+        var same = 0, total = 0, run = 0, longest = 0
+        let from = max(top, top - shift), end = min(bottom, bottom - shift)
+        guard from < end else { return (0, 0, 0) }
+        for y in from..<end {
+            var hasContent = false, isSame = true
+            for s in 0..<strips {
+                let now = y * strips + s, before = now + shift * strips
+                let matches = a.hash[before] == b.hash[now]
+                if matches && a.flat[before] && b.flat[now] { continue }
+                if isFixed(now) || isFixed(before) { continue }
+                hasContent = true
+                isSame = matches || abs(a.light[before] - b.light[now]) < tolerance
+                if !isSame { break }
+            }
+            if !hasContent { continue }
+            total += 1
+            run = isSame ? run + 1 : 0
+            longest = max(longest, run)
+            if isSame { same += 1 }
+        }
+        return (same, total, longest)
+    }
 
     /// How many rows the page moved up from `a` to `b`, or nil when they don't seem related.
     private func findShift(_ a: Frame, _ b: Frame, guess: Int) -> Int? {
@@ -329,6 +404,21 @@ final class Stitcher {
         if from < end {
             for i in (from * strips)..<(end * strips) where !b.flat[i] && a.hash[i] != b.hash[i] && a.hash[i + shift * strips] == b.hash[i] { moving[i % strips] = true }
         }
+        if hasMoved && !moving.contains(true) { return } // nothing to tell them by, so they're where they were
+
+        let move = shift * strips, count = a.hash.count
+        // Content that moved along isn't part of an edge, however little of it there is in a row.
+        func moved(_ y: Int) -> Bool {
+            for i in (y * strips)..<((y + 1) * strips) where a.hash[i] != b.hash[i] {
+                let from = i + move, to = i - move
+                if from >= 0 && from < count {
+                    if !b.flat[i] && a.hash[from] == b.hash[i] { return true }
+                } else if to >= 0 && to < count && !a.flat[i] && b.hash[to] == a.hash[i] {
+                    return true
+                }
+            }
+            return false
+        }
         // One changed cell in a row is allowed, for things like a progress bar in the header.
         func same(_ y: Int) -> Bool {
             var different = 0
@@ -340,11 +430,10 @@ final class Stitcher {
         }
         // An empty margin is the same in both frames too, so it only counts with something in it.
         var above = 0, below = height
-        while above < height / 2 && same(above) { above += 1 }
-        while below > height / 2 && same(below - 1) { below -= 1 }
+        while above < height / 2 && same(above) && !moved(above) { above += 1 }
+        while below > height / 2 && same(below - 1) && !moved(below - 1) { below -= 1 }
 
         // Identical rows that moved by a whole number of rows look like they didn't. They're not part of an edge.
-        let move = shift * strips, count = a.hash.count
         func stayed(_ y: Int) -> Bool {
             for i in (y * strips)..<((y + 1) * strips) where a.hash[i] == b.hash[i] {
                 let from = i + move, to = i - move

@@ -56,7 +56,7 @@ final class ScrollCapture: @unchecked Sendable {
         }
 
         // Once more, in case the page was still moving or the mouse was over it.
-        if note == nil { lost = stitcher.add(try await grabSettled(600)) == .lost }
+        if note == nil { lost = stitcher.add(try await grabSettled(600), isEnd: true) == .lost }
         guard stitcher.totalHeight > height else { return Outcome(note: lost ? "It went by too fast. Try again and scroll slower." : nil) }
         if lost { note = "The end is missing, because the page went by too fast there." }
         return Outcome(picture: stitcher.finish(), note: note)

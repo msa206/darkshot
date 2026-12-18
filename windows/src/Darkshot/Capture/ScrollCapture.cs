@@ -54,7 +54,7 @@ public sealed class ScrollCapture(PxRect area, double scale, Func<PixelBuffer>? 
         }
 
         // Once more, in case the page was still moving or the mouse was over it.
-        if (note == null) lost = stitcher.Add(GrabSettled(600)) == Stitcher.Step.Lost;
+        if (note == null) lost = stitcher.Add(GrabSettled(600), isEnd: true) == Stitcher.Step.Lost;
         if (stitcher.Height <= area.Height) return new(null, lost ? "It went by too fast. Try again and scroll slower." : null);
         if (lost) note = "The end is missing, because the page went by too fast there.";
         return new(stitcher.Finish(), note);

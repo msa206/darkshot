@@ -273,8 +273,34 @@ public class StitcherTests
         page = new FakePage { Page = FakePage.Article(5000, 19), Header = 64, Footer = 54, Bubble = true, ScrollBar = true };
         stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
         int[] back = [0, 100, 200, 1500, .. Enumerable.Range(0, 24).Select(i => 1450 - i * 50), .. Steps(page, 90).Where(s => s > 300)];
-        foreach (int at in back) stitcher.Add(page.Frame(at), settled: false);
+        foreach (int at in back)
+        {
+            stitcher.Add(page.Frame(at), settled: false);
+            stitcher.Add(page.Frame(at)); // it stops for a moment between two turns of the wheel
+        }
         AssertIsWholePage(page, stitcher.Finish(), "too-fast-floating");
+    }
+
+    [TestMethod]
+    public void Another_place_is_never_taken_for_this_one()
+    {
+        FakePage[] pages =
+        [
+            new() { Page = FakePage.Article(6000, 41), Header = 64, Footer = 54, Bubble = true, ScrollBar = true },
+            new() { Page = FakePage.Table(6000, numbered: true), Header = 64, ScrollBar = true }, // every row looks a lot like the others
+        ];
+        foreach (var page in pages)
+            foreach (int seed in Enumerable.Range(0, 8))
+            {
+                var random = new Random(seed);
+                int edge = random.Next(3, 30) * 90, back = random.Next(20, 110);
+                var scrolls = Enumerable.Range(0, edge / 90 + 1).Select(i => i * 90).ToList();
+                for (int at = Math.Min(page.MaxScroll, edge + random.Next(800, 3000)); at > edge - 100; at -= back) scrolls.Add(at); // too far, and back up
+                scrolls.AddRange(Steps(page, 90).Where(s => s >= edge));
+                var stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+                foreach (int at in scrolls) stitcher.Add(page.Frame(at), settled: random.Next(2) == 0);
+                AssertIsWholePage(page, stitcher.Finish(), $"jump-{Array.IndexOf(pages, page)}-{seed}");
+            }
     }
 
     private static ScrollCapture.Outcome Capture(Func<int, PixelBuffer> frame, int frames, List<(int Height, bool Lost)>? said = null)
@@ -305,6 +331,9 @@ public class StitcherTests
         outcome = Capture(i => page.Frame(i < 20 ? i * 30 : 2800), 60);
         Assert.AreEqual(19 * 30 + FakePage.View, outcome.Picture!.Height, "up to where it went too fast");
         StringAssert.Contains(outcome.Note, "The end is missing");
+
+        outcome = Capture(i => page.Frame(i < 10 ? i * 20 : i < 20 ? 2800 : 720), 40);
+        Assert.AreEqual((720 + FakePage.View, null), (outcome.Picture!.Height, outcome.Note), "done while there's little overlap");
     }
 
     [TestMethod]

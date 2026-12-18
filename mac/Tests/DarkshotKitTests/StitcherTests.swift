@@ -257,8 +257,31 @@ final class StitcherTests: XCTestCase {
         let busy = FakePage(page: page.page, header: 64, footer: 54, bubble: true, scrollBar: true)
         stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
         let up = (0..<24).map { 1450 - $0 * 50 }, down = busy.steps(90).filter { $0 > 300 }
-        for at in [0, 100, 200, 1500] + up + down { _ = stitcher.add(busy.frame(at), settled: false) }
+        for at in [0, 100, 200, 1500] + up + down {
+            _ = stitcher.add(busy.frame(at), settled: false)
+            _ = stitcher.add(busy.frame(at)) // it stops for a moment between two turns of the wheel
+        }
         assertIsWholePage(busy, stitcher.finish(), "too fast, with things floating")
+    }
+
+    func testAnotherPlaceIsNeverTakenForThisOne() {
+        let pages = [
+            FakePage(page: FakePage.article(6000, seed: 41), header: 64, footer: 54, bubble: true, scrollBar: true),
+            FakePage(page: FakePage.table(6000, numbered: true), header: 64, scrollBar: true), // every row looks a lot like the others
+        ]
+        for page in pages {
+            for seed in UInt64(0)..<8 {
+                var random = SplitMix(state: seed)
+                let edge = Int.random(in: 3..<30, using: &random) * 90, back = Int.random(in: 20..<110, using: &random)
+                var scrolls = Array(stride(from: 0, through: edge, by: 90))
+                let jump = min(page.maxScroll, edge + Int.random(in: 800..<3000, using: &random))
+                scrolls += stride(from: jump, to: edge - 100, by: -back) // too far, and back up
+                scrolls += page.steps(90).filter { $0 >= edge }
+                let stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+                for at in scrolls { _ = stitcher.add(page.frame(at), settled: Bool.random(using: &random)) }
+                assertIsWholePage(page, stitcher.finish(), "seed \(seed), from \(edge) to \(jump)")
+            }
+        }
     }
 
     /// Stands in for the screen: every picture shows the page a bit further, and after the last one the user is done.
@@ -302,6 +325,10 @@ final class StitcherTests: XCTestCase {
         outcome = try await capture(page, frames: 60) { $0 < 20 ? $0 * 30 : 2800 }
         XCTAssertEqual(outcome.picture?.height, 19 * 30 + FakePage.view, "up to where it went too fast")
         XCTAssertEqual(outcome.note?.contains("The end is missing"), true)
+
+        outcome = try await capture(page, frames: 40) { $0 < 10 ? $0 * 20 : $0 < 20 ? 2800 : 720 }
+        XCTAssertEqual(outcome.picture?.height, 720 + FakePage.view, "done while there's little overlap")
+        XCTAssertNil(outcome.note)
     }
 
     func testHighlightedRowUnderTheMouseStaysOut() {

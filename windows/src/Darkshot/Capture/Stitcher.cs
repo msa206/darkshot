@@ -24,6 +24,9 @@ public sealed class Stitcher
     private int _heldShift;
     private bool _isLost;
 
+    /// <summary>The page looks exactly the same at every position. Some apps redraw text slightly differently.</summary>
+    private bool _isExact;
+
     /// <summary>The lowest frame so far. The result ends with its bottom half, also when the page went back up since.</summary>
     private Frame? _furthest;
 
@@ -64,8 +67,9 @@ public sealed class Stitcher
 
     /// <param name="expected">How far the page should have moved, if known. Only used when the frames themselves can't tell.</param>
     /// <param name="settled">False while the page is still moving. Rows are then only taken when waiting longer would lose them.</param>
+    /// <param name="isEnd">The user is done, so there won't be a better frame than this one.</param>
     /// <returns>What the page did since the previous frame. After Lost, going back to a place it has seen picks it up again.</returns>
-    public Step Add(PixelBuffer picture, int expected = 0, bool settled = true)
+    public Step Add(PixelBuffer picture, int expected = 0, bool settled = true, bool isEnd = false)
     {
         var next = new Frame(picture, _strips, _usableWidth);
         if (_last == null)
@@ -77,10 +81,10 @@ public sealed class Stitcher
         }
 
         // Compare with the frame just before it. In a table of identical rows, only that tells which way the page went.
-        if (FindShift(_held ?? _last, next, expected != 0 ? expected : LastShift) is not { } moved) { _isLost = true; return Step.Lost; }
+        if (Follow(_held ?? _last, next, expected) is not { } moved) { _isLost = true; return Step.Lost; }
         // Coming back after losing track: wait for a good overlap, or the bottom of the last frame is used up to where things
-        // float over it. Unless the page stops here.
-        if (_isLost && !settled && Math.Abs(moved) > _height * 0.5) return Step.Lost;
+        // float over it.
+        if (_isLost && !isEnd && Math.Abs(moved) > _height * 0.5) return Step.Lost;
         _isLost = false;
         if (moved != 0) LastShift = moved;
         // Use the one before while it's still in reach, and when it's the lowest point before going back up.
@@ -188,6 +192,81 @@ public sealed class Stitcher
     private void Take(Frame frame, int from, int to)
     {
         if (to > from) _slices.Add(frame.Picture.Data.AsSpan(from * _width, (to - from) * _width).ToArray());
+    }
+
+    /// <summary>
+    /// How far the page moved since the previous frame, or null when that's not certain. After a jump, and to find the way
+    /// back, rows have to match from side to side: in a long page there's always another place that looks a bit like this one.
+    /// </summary>
+    private int? Follow(Frame a, Frame b, int expected)
+    {
+        if (FindSameRows(a, b) is { } sure) { _isExact |= sure != 0; return sure; }
+        if (_isLost) return _isExact ? null : FindSimilarRows(a, b);
+
+        if (FindShift(a, b, expected != 0 ? expected : LastShift) is not { } shift) return null;
+        if (expected == 0 && Math.Abs(shift) > _height * 0.35) return null;
+        // An image that loads changes one part of the page. With something different in nearly every row, it's another place.
+        var (_, total, run) = CountRows(a, b, shift, 0);
+        return (shift == 0 ? HasMoved : _isExact) && run < Math.Min(24, total / 4) ? null : shift;
+    }
+
+    /// <summary>The distance where the most rows match, as long as most of the rows in both frames do.</summary>
+    private int? FindSameRows(Frame a, Frame b)
+    {
+        var (votes, _) = CountLandmarks(a, b);
+        int best = 0, most = 0;
+        foreach (int d in Enumerable.Range(0, votes.Length).Where(i => votes[i] > 0).OrderByDescending(i => votes[i]).Take(8).Select(i => i - _height).Prepend(0))
+        {
+            var (same, total, _) = CountRows(a, b, d, 0);
+            int enough = _isLost || Math.Abs(d) > _height * 0.35 ? 24 : 8;
+            if (same >= enough && same >= total * 0.6 && same > most) (best, most) = (d, same);
+        }
+        return most > 0 ? best : null;
+    }
+
+    /// <summary>The same for apps that redraw text slightly differently at every position. Only when no other place fits too.</summary>
+    private int? FindSimilarRows(Frame a, Frame b)
+    {
+        int best = 0, most = 0, lowest = _height, highest = -_height;
+        for (int d = 1 - _height; d < _height; d++)
+        {
+            var (same, total, _) = CountRows(a, b, d, 6);
+            if (same < 24 || same < total * 0.6) continue;
+            (lowest, highest) = (Math.Min(lowest, d), Math.Max(highest, d));
+            if (same > most) (best, most) = (d, same);
+        }
+        return most > 0 && highest - best <= 3 && best - lowest <= 3 ? best : null;
+    }
+
+    /// <summary>
+    /// Of the rows with something in them, how many look the same from side to side when the page moved this far, and how
+    /// many of those follow each other. Leaves out what doesn't scroll along.
+    /// </summary>
+    /// <param name="tolerance">The difference in brightness that still counts as the same.</param>
+    private (int Same, int Total, int Run) CountRows(Frame a, Frame b, int shift, float tolerance)
+    {
+        // Until the page has moved once, anything that's the same in both frames may be a sticky header.
+        bool IsFixed(int i) => HasMoved ? _stuck[i] : a.Hash[i] == b.Hash[i];
+
+        int same = 0, total = 0, run = 0, longest = 0;
+        for (int y = Math.Max(_top, _top - shift), end = Math.Min(_bottom, _bottom - shift); y < end; y++)
+        {
+            bool hasContent = false, isSame = true;
+            for (int s = 0; s < _strips && isSame; s++)
+            {
+                int now = y * _strips + s, before = now + shift * _strips;
+                bool matches = a.Hash[before] == b.Hash[now];
+                if (matches && a.Flat[before] && b.Flat[now] || IsFixed(now) || IsFixed(before)) continue;
+                hasContent = true;
+                isSame = matches || Math.Abs(a.Light[before] - b.Light[now]) < tolerance;
+            }
+            if (!hasContent) continue;
+            total++;
+            run = isSame ? run + 1 : 0;
+            longest = Math.Max(longest, run);
+            if (isSame) same++;
+        }
+        return (same, total, longest);
     }
 
     /// <summary>How many rows the page moved up from <paramref name="a"/> to <paramref name="b"/>, or null when they don't seem related.</summary>
@@ -368,14 +447,23 @@ public sealed class Stitcher
                 if (!b.Flat[i] && a.Hash[i] != b.Hash[i] && a.Hash[i + shift * _strips] == b.Hash[i]) moving[s] = true;
             }
 
+        if (HasMoved && !moving.Contains(true)) return; // nothing to tell them by, so they're where they were
+
+        // Content that moved along isn't part of an edge, however little of it there is in a row.
+        bool Moved(int y) => Enumerable.Range(y * _strips, _strips).Any(i =>
+        {
+            int from = i + shift * _strips, to = i - shift * _strips;
+            return a.Hash[i] != b.Hash[i] && (from >= 0 && from < a.Hash.Length ? !b.Flat[i] && a.Hash[from] == b.Hash[i] : to >= 0 && to < a.Hash.Length && !a.Flat[i] && b.Hash[to] == a.Hash[i]);
+        });
+
         // One changed cell in a row is allowed, for things like a progress bar in the header.
         bool Same(int y) => Enumerable.Range(0, _strips).Count(s => moving[s] && a.Hash[y * _strips + s] != b.Hash[y * _strips + s]) <= 1;
         bool HasContent(int y) => Enumerable.Range(0, _strips).Any(s => !b.Flat[y * _strips + s] && a.Hash[y * _strips + s] == b.Hash[y * _strips + s]);
 
         // An empty margin is the same in both frames too, so it only counts with something in it.
         int top = 0, bottom = _height;
-        while (top < _height / 2 && Same(top)) top++;
-        while (bottom > _height / 2 && Same(bottom - 1)) bottom--;
+        while (top < _height / 2 && Same(top) && !Moved(top)) top++;
+        while (bottom > _height / 2 && Same(bottom - 1) && !Moved(bottom - 1)) bottom--;
 
         // Identical rows that moved by a whole number of rows look like they didn't. They're not part of an edge.
         bool Stayed(int y) => Enumerable.Range(y * _strips, _strips).Any(i =>
