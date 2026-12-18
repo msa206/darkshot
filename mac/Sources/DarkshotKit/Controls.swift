@@ -120,12 +120,11 @@ class Strip: FloatingView {
     var onTip: (IconButton?) -> Void = { _ in }
     private var tipTimer: Timer?
 
+    /// - Parameter views: buttons, separators, and stacks with more buttons.
     fileprivate func build(_ views: [NSView], vertical: Bool) {
-        let stack = NSStackView(views: views)
-        stack.orientation = vertical ? .vertical : .horizontal
-        stack.spacing = 2
-        fill(with: stack, padding: 5)
-        for case let button as IconButton in views {
+        fill(with: Self.stack(views, vertical: vertical), padding: 5)
+        let nested = views.compactMap { $0 as? NSStackView }.flatMap(\.arrangedSubviews)
+        for case let button as IconButton in views + nested {
             button.onHover = { [weak self, weak button] on in
                 self?.tipTimer?.invalidate()
                 guard on else { self?.onTip(nil); return }
@@ -134,6 +133,13 @@ class Strip: FloatingView {
                 }
             }
         }
+    }
+
+    fileprivate static func stack(_ views: [NSView], vertical: Bool) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = vertical ? .vertical : .horizontal
+        stack.spacing = 2
+        return stack
     }
 
     fileprivate static func separator(vertical: Bool) -> NSView {
@@ -150,8 +156,13 @@ class Strip: FloatingView {
 final class ToolStrip: Strip {
     private let drawing: Drawing
     private var tools: [(tool: Tool, button: IconButton)] = []
+    private(set) var stamps: [(stamp: Stamp, button: IconButton)] = []
     private let undo: IconButton, redo: IconButton
     let swatch: IconButton
+
+    /// The stamps to choose from, right after their button while it's on, and how big the toolbar is without and with them.
+    private var drawer = NSStackView()
+    private var closedSize = CGSize.zero, openSize = CGSize.zero
 
     init(_ drawing: Drawing, vertical: Bool, onPalette: @escaping () -> Void) {
         self.drawing = drawing
@@ -172,12 +183,39 @@ final class ToolStrip: Strip {
             drawing.color.nsColor.setFill()
             NSBezierPath(ovalIn: CGRect(x: middle.x - dot, y: middle.y - dot, width: dot * 2, height: dot * 2)).fill()
         }
-        build(tools.map(\.button) + [Self.separator(vertical: vertical), swatch, Self.separator(vertical: vertical), undo, redo], vertical: vertical)
+        stamps = Stamp.allCases.enumerated().map { i, stamp in
+            let button = IconButton(stamp.name, keys: String(i + 1), symbol: nil) { drawing.stamp = stamp }
+            button.drawContent = { bounds in
+                guard let context = NSGraphicsContext.current?.cgContext else { return }
+                let middle = stamp == .pointer ? CGPoint(x: bounds.midX - 6.4, y: bounds.midY - 10) : CGPoint(x: bounds.midX, y: bounds.midY)
+                StampAnnotation(center: middle, stamp: stamp, radius: 9).draw(in: context)
+            }
+            return (stamp, button)
+        }
+        drawer = Self.stack(stamps.map(\.button), vertical: vertical)
+        drawer.wantsLayer = true
+        drawer.layer?.backgroundColor = Theme.hover.cgColor
+        drawer.layer?.cornerRadius = 7
+        drawer.isHidden = true
+
+        var views: [NSView] = tools.map(\.button)
+        views.insert(drawer, at: (tools.firstIndex { $0.tool == .stamp } ?? 0) + 1)
+        views += [Self.separator(vertical: vertical), swatch, Self.separator(vertical: vertical), undo, redo]
+        build(views, vertical: vertical)
+        closedSize = frame.size
+        let extra = CGFloat(stamps.count) * 34 // each button is 32, with 2 between them
+        openSize = CGSize(width: closedSize.width + (vertical ? 0 : extra), height: closedSize.height + (vertical ? extra : 0))
         refresh()
     }
 
     func refresh() {
         for (tool, button) in tools { button.isActive = tool == drawing.tool }
+        for (stamp, button) in stamps { button.isActive = stamp == drawing.stamp }
+        let isOpen = drawing.tool == .stamp
+        if drawer.isHidden == isOpen {
+            drawer.isHidden = !isOpen
+            setFrameSize(isOpen ? openSize : closedSize)
+        }
         swatch.needsDisplay = true
         undo.isEnabled = drawing.canUndo
         redo.isEnabled = drawing.canRedo

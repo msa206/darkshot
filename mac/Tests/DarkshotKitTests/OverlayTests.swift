@@ -183,7 +183,7 @@ final class OverlayTests: XCTestCase {
 
     func testStepsCanBeMoved() {
         let s = withSteps(3), old = CGPoint(x: 300.5, y: 300.5), new = CGPoint(x: 400.5, y: 400.5)
-        XCTAssertTrue(s.view.drawing.showsNextStep)
+        XCTAssertTrue(s.view.drawing.showsNextItem)
         s.drag(305, 302, 405, 402)
         XCTAssertEqual(center(s, 2), new, "it keeps its distance to the mouse")
         XCTAssertEqual(numbers(s), [1, 2, 3], "no new one was placed")
@@ -213,6 +213,82 @@ final class OverlayTests: XCTestCase {
         XCTAssertNotEqual(s.view.area, area, "next to a step, dragging still moves the selection")
         s.key("a").drag(450, 450, 600, 500)
         XCTAssertEqual(s.view.drawing.items.count, 4, "arrows can start on a step")
+    }
+
+    func testStampsArePlacedMovedAndErased() throws {
+        let s = Session(), drawing = s.view.drawing
+        var stamps: [Stamp] { drawing.items.compactMap { ($0 as? StampAnnotation)?.stamp } }
+        s.view.setHasMouse(true, at: CGPoint(x: 100, y: 100))
+        s.drag(100, 70, 979, 689).key("i")
+        s.view.move(to: CGPoint(x: 300, y: 300), straight: false)
+        XCTAssertTrue(drawing.showsNextItem, "the next stamp is the pointer")
+
+        s.click(300, 300).key("2").click(400, 300)
+        let star = try XCTUnwrap(s.view.tools.stamps.first { $0.stamp == .star }?.button)
+        XCTAssertTrue(star.accessibilityPerformPress())
+        s.click(500, 300)
+        XCTAssertEqual(stamps, [.check, .cross, .star])
+        XCTAssertTrue(star.isActive)
+
+        s.view.move(to: CGPoint(x: 405, y: 303), straight: false)
+        XCTAssertFalse(drawing.showsNextItem)
+        s.drag(405, 303, 455, 353)
+        XCTAssertEqual((drawing.items[1] as? StampAnnotation)?.center, CGPoint(x: 450.5, y: 350.5))
+        XCTAssertEqual(drawing.items.count, 3, "moved, not placed")
+        s.view.rightClick(at: CGPoint(x: 450, y: 350))
+        XCTAssertEqual(stamps, [.check, .star])
+        s.key("z", .command)
+        XCTAssertEqual(drawing.items.count, 3, "erasing is one undo")
+
+        s.key("n").click(600, 300) // steps don't pick up stamps, and the other way round
+        XCTAssertEqual(drawing.items.count, 4)
+        s.key("i").click(600, 300)
+        XCTAssertEqual(drawing.items.count, 5)
+        s.key("i").drag(300, 300, 300, 400)
+        XCTAssertEqual((drawing.items[0] as? StampAnnotation)?.center, CGPoint(x: 300.5, y: 400.5), "without a tool, stamps move too")
+    }
+
+    private func button(_ label: String, in view: NSView) -> IconButton? {
+        if let button = view as? IconButton, button.label == label { return button }
+        for child in view.subviews { if let found = button(label, in: child) { return found } }
+        return nil
+    }
+
+    func testTheToolbarMakesRoomForTheStamps() throws {
+        for vertical in [true, false] {
+            let drawing = Drawing(picture: PixelBuffer(width: 100, height: 100), ink: RGB(0xFF3B30), scale: 1)
+            let strip = ToolStrip(drawing, vertical: vertical) {}, closed = strip.frame.size
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 900), styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView?.addSubview(strip)
+            drawing.onChange = { [weak strip] in strip?.refresh() }
+            for isOpen in [false, true, false] {
+                drawing.tool = isOpen ? .stamp : .arrow
+                strip.layoutSubtreeIfNeeded()
+                let length = vertical ? strip.frame.height : strip.frame.width, before = vertical ? closed.height : closed.width
+                XCTAssertEqual(length, before + (isOpen ? 6 * 34 : 0))
+                let redo = try XCTUnwrap(button("Redo", in: strip)), end = redo.convert(redo.bounds, to: strip)
+                XCTAssertEqual(vertical ? end.maxY : end.maxX, length - 5, accuracy: 0.5, "the buttons fill it")
+                XCTAssertEqual(end.size, CGSize(width: 32, height: 32))
+            }
+        }
+    }
+
+    func testStampsAreDrawnWhereTheyArePlaced() {
+        // A spot next to the white mark, and the color there. For the pointer it's the dark outline below its tip.
+        let spots: [(stamp: Stamp, y: Int, color: UInt32)] = [
+            (.check, 129, 0x22A54B), (.cross, 129, 0xE5302A), (.warning, 129, 0xFF9F0A), (.question, 129, 0x0A7AF0), (.star, 100, 0xFFC21A), (.pointer, 120, 0x141416),
+        ]
+        XCTAssertEqual(spots.map(\.stamp), Stamp.allCases)
+        for (stamp, y, color) in spots {
+            let item = StampAnnotation(center: CGPoint(x: 100, y: 100), stamp: stamp, radius: 40)
+            let picture = PixelBuffer(width: 200, height: 200, fill: 0xFFFFFF)
+            picture.draw { item.draw(in: $0) }
+            XCTAssertEqual(picture[100, y], color, "\(stamp)")
+            var outside = 0
+            for y in 0..<200 { for x in 0..<200 where picture[x, y] != 0xFFFFFF && !item.bounds.contains(CGPoint(x: x, y: y)) { outside += 1 } }
+            XCTAssertEqual(outside, 0, "\(stamp) draws outside its bounds, so parts of it would stay on screen")
+        }
     }
 
     func testStepsCanBeErased() {
@@ -273,7 +349,7 @@ final class OverlayTests: XCTestCase {
 
     func testTheNextStepOnlyShowsWhereAClickPlacesIt() {
         let s = withSteps(2), drawing = s.view.drawing
-        XCTAssertEqual(drawing.preview?.number, 3)
+        XCTAssertEqual((drawing.preview as? StepAnnotation)?.number, 3)
         XCTAssertEqual(drawing.items.count, 2, "it isn't part of the picture")
         for (x, y) in [(100, 400), (50, 400), (300, 300)] as [(CGFloat, CGFloat)] { // the edge, outside, a step
             s.view.move(to: CGPoint(x: x, y: y), straight: false)
@@ -298,7 +374,7 @@ final class OverlayTests: XCTestCase {
             XCTAssertEqual(drawing.brush?.center, CGPoint(x: 500.5, y: 400.5))
             XCTAssertEqual(drawing.brush?.width, width, "\(key)")
         }
-        for key in ["h", "t", "n", "b"] as [Character] { // no tool, text, steps and pixelate
+        for key in ["h", "t", "n", "i", "b"] as [Character] { // no tool, text, steps, stamps and pixelate
             s.key(key)
             XCTAssertNil(drawing.brush)
         }

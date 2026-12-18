@@ -18,14 +18,14 @@ final class Editor: NSObject, NSWindowDelegate {
         drawing = Drawing(picture: picture, ink: ink, scale: scale)
         page = PageView(drawing, scale: scale)
         let screen = NSScreen.withMouse.visibleFrame
-        let size = CGSize(width: max(720, min(page.frame.width + 60, screen.width * 0.9)), height: screen.height * 0.88)
+        let size = CGSize(width: max(880, min(page.frame.width + 60, screen.width * 0.9)), height: screen.height * 0.88)
         window = NSWindow(contentRect: CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
 
         window.title = "Scrolling capture, \(picture.width) × \(picture.height)"
         window.isReleasedWhenClosed = false
-        window.minSize = CGSize(width: 700, height: 320)
+        window.minSize = CGSize(width: 860, height: 320) // room for the toolbar with the stamps open
         window.appearance = NSAppearance(named: .darkAqua)
         window.delegate = self
 
@@ -222,7 +222,7 @@ private final class PageView: NSView {
 
     override func rightMouseUp(with event: NSEvent) {
         point(at: pixel(event))
-        drawing.eraseStep()
+        drawing.eraseItem()
     }
 
     private func point(at p: CGPoint?) {
@@ -232,7 +232,7 @@ private final class PageView: NSView {
     }
 
     private var cursor: NSCursor {
-        if drawing.pointedStep != nil { return .pointingHand }
+        if drawing.pointedItem != nil { return .pointingHand }
         if drawing.replacesCursor { return .invisible }
         return drawing.tool == nil ? .arrow : drawing.tool == .text ? .iBeam : .crosshair
     }

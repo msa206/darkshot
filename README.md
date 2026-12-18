@@ -46,12 +46,11 @@ Needs macOS 14 or newer, Apple silicon or Intel. Paste this in Terminal:
 
 The same line updates it later. Quit Darkshot first.
 
-The first time, macOS asks three things:
+The first time, macOS asks two things:
 
 1. **Screen recording.** Turn on Darkshot, then choose Quit & Reopen.
 2. **"Darkshot is requesting to bypass the system private window picker."** Choose Allow. Every screenshot app gets this
    question, and macOS repeats it now and then.
-3. **Accessibility**, the first time you use scrolling capture. That's how Darkshot scrolls for you.
 
 You can also download the zip from the [Releases](https://github.com/msa206/darkshot/releases) page in a browser. Then macOS
 refuses to open it at first, because Darkshot isn't registered with Apple. Choose Open Anyway in System Settings, under

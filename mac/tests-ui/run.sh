@@ -1,6 +1,6 @@
 #!/bin/bash
 # Uses the real app with a simulated mouse and keyboard, and saves screenshots to look at. Only for GitHub's Mac
-# machines: it gives Darkshot its permissions by editing macOS's own database, which a normal Mac doesn't allow.
+# machines: it gives Darkshot its permission by editing macOS's own database, which a normal Mac doesn't allow.
 set -uo pipefail
 cd "$(dirname "$0")"
 out=$PWD/out; rm -rf "$out"; mkdir -p "$out"
@@ -13,10 +13,8 @@ clang -fobjc-arc -framework Foundation -framework CoreGraphics second-display.m 
 killall Darkshot; sleep 1; defaults delete $id 2>/dev/null
 
 now=$(date +%s)
-for service in ScreenCapture Accessibility PostEvent; do
-    sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
-        "insert or replace into access values('kTCCService$service','$id',0,2,4,1,null,null,0,'UNUSED',null,0,$now,null,null,'UNUSED',$now)"
-done
+sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
+    "insert or replace into access values('kTCCServiceScreenCapture','$id',0,2,4,1,null,null,0,'UNUSED',null,0,$now,null,null,'UNUSED',$now)"
 approvals="$HOME/Library/Group Containers/group.com.apple.replayd/ScreenCaptureApprovals.plist"
 for key in /Applications/Darkshot.app/Contents/MacOS/Darkshot $id; do
     /usr/libexec/PlistBuddy -c "Add ':$key' date 'Fri Jan 1 00:00:00 UTC 3024'" "$approvals" 2>/dev/null

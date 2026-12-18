@@ -71,17 +71,20 @@ private struct FakePage {
 
     private static let words = "the quick brown fox jumps over a lazy dog while seventeen printers hum in the workshop and someone measures keychains twice before cutting filament because good tools make small jobs feel calm and nobody likes a warped first layer on Monday".split(separator: " ")
 
+    static func sentence(_ n: Int, using random: inout SplitMix) -> String {
+        (0..<n).map { _ in String(words.randomElement(using: &random)!) }.joined(separator: " ").capitalized(with: nil) + "."
+    }
+
     /// - Parameter dense: only text. A gap taller than the captured area would leave nothing to compare.
     static func article(_ height: Int, seed: UInt64 = 3, dark: Bool = false, nudge: CGFloat = 0, dense: Bool = false) -> PixelBuffer {
         var random = SplitMix(state: seed)
-        func sentence(_ n: Int) -> String { (0..<n).map { _ in String(words.randomElement(using: &random)!) }.joined(separator: " ").capitalized(with: nil) + "." }
         let ink: NSColor = dark ? .lightGray : .black, p = PixelBuffer(width: width, height: height, fill: dark ? 0x181A1F : 0xFFFFFF)
         p.draw { c in
             var y = 90 + nudge
             while y < CGFloat(height - 60) {
                 switch dense ? 9 : Int.random(in: 0..<10, using: &random) {
                 case 0:
-                    text(sentence(5), 26, ink, bold: true).draw(at: CGPoint(x: 240, y: y))
+                    text(sentence(5, using: &random), 26, ink, bold: true).draw(at: CGPoint(x: 240, y: y))
                     y += 56
                 case 1: // a photo
                     let colors = [RGB(UInt32.random(in: 0...0xFFFFFF, using: &random)).cgColor, RGB(UInt32.random(in: 0...0xFFFFFF, using: &random)).cgColor] as CFArray
@@ -92,7 +95,7 @@ private struct FakePage {
                     y += 290
                 case 2: y += CGFloat(Int.random(in: 60..<200, using: &random)) // empty space
                 default:
-                    text(sentence(12), 15, ink).draw(at: CGPoint(x: 240, y: y))
+                    text(sentence(12, using: &random), 15, ink).draw(at: CGPoint(x: 240, y: y))
                     y += 24
                 }
             }
@@ -179,6 +182,121 @@ final class StitcherTests: XCTestCase {
         }
     }
 
+    func testGoingBackUpAtTheEndKeepsTheBottom() {
+        let page = FakePage(page: FakePage.article(4000, seed: 17), header: 60, footer: 54, scrollBar: true), end = page.maxScroll
+        assertIsWholePage(page, stitch(page, page.steps(270) + [end - 200, end - 450, end - 750, end - 1100]), "back up")
+
+        // The same in small steps, with the turn where no frame would have been used yet.
+        let stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+        for at in page.steps(30) + (1...30).map({ end - $0 * 20 }) { _ = stitcher.add(page.frame(at), settled: false) }
+        assertIsWholePage(page, stitcher.finish(), "back up slowly")
+    }
+
+    func testOnlyGoingUpAddsNothing() {
+        let page = FakePage(page: FakePage.article(4000, seed: 18))
+        XCTAssertEqual(stitch(page, [1500, 1400, 1000, 800]).height, FakePage.view)
+    }
+
+    /// Scrolls like a person does: in bursts that speed up and slow down, now and then a bit back up.
+    private func byHand(_ page: FakePage, seed: UInt64, fastest: Double) -> [(scroll: Int, settled: Bool)] {
+        var random = SplitMix(state: seed), at = 0.0
+        var result: [(scroll: Int, settled: Bool)] = [(0, true)]
+        while at < Double(page.maxScroll) {
+            let distance = Int.random(in: 0..<5, using: &random) == 0 ? -Int.random(in: 40..<300, using: &random) : Int.random(in: 60..<900, using: &random)
+            let to = max(0, min(at + Double(distance), Double(page.maxScroll)))
+            while abs(to - at) >= 1 {
+                at += max(-fastest, min((to - at) * 0.3, fastest))
+                result.append((Int(at), false))
+            }
+            at = to
+            result.append((Int(at), false))
+            result.append((Int(at), true))
+        }
+        return result
+    }
+
+    func testScrolledByHand() {
+        for fastest in [40.0, 380] {
+            for seed in UInt64(60)..<66 {
+                let page = FakePage(page: FakePage.article(5000, seed: seed, dark: seed % 2 == 0), header: 64, footer: 54, bubble: true, scrollBar: true)
+                let stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+                for (scroll, settled) in byHand(page, seed: seed, fastest: fastest) {
+                    XCTAssertNotEqual(stitcher.add(page.frame(scroll), settled: settled), .lost, "seed \(seed) at \(scroll), up to \(fastest)")
+                }
+                assertIsWholePage(page, stitcher.finish(), "seed \(seed), up to \(fastest)")
+            }
+        }
+    }
+
+    func testATableWithIdenticalRowsScrolledByHand() {
+        let table = FakePage.table(3000, numbered: false)
+        for page in [FakePage(page: table), FakePage(page: table, header: 64, footer: 54)] {
+            for step in [8, 10, 15, 25] {
+                let stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+                for at in page.steps(step) { _ = stitcher.add(page.frame(at), settled: false) }
+                assertIsWholePage(page, stitcher.finish(), "identical rows, step \(step), header \(page.header)")
+            }
+        }
+    }
+
+    func testTooFastIsNoticedAndScrollingBackUpFixesIt() {
+        let page = FakePage(page: FakePage.article(5000, seed: 19), header: 64, scrollBar: true)
+        var stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+        for at in [0, 100, 200] { _ = stitcher.add(page.frame(at), settled: false) }
+        XCTAssertEqual(stitcher.add(page.frame(1500), settled: false), .lost)
+        XCTAssertEqual(stitcher.add(page.frame(1200)), .lost)
+        XCTAssertEqual(stitcher.add(page.frame(600), settled: false), .moved)
+        for at in page.steps(270) where at > 600 { XCTAssertEqual(stitcher.add(page.frame(at), settled: false), .moved, "to \(at)") }
+        assertIsWholePage(page, stitcher.finish(), "too fast")
+
+        stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+        _ = stitcher.add(page.frame(0))
+        XCTAssertEqual(stitcher.add(page.frame(1500)), .lost, "with a header, right away")
+    }
+
+    /// Stands in for the screen: every picture shows the page a bit further, and after the last one the user is done.
+    @MainActor
+    private final class FakeScreen {
+        let page: FakePage, frames: Int, position: (Int) -> Int
+        var taken = 0
+        var done: () -> Void = {}
+
+        init(_ page: FakePage, frames: Int, position: @escaping (Int) -> Int) { (self.page, self.frames, self.position) = (page, frames, position) }
+
+        func grab() -> PixelBuffer {
+            if taken == frames { done() }
+            taken += 1
+            return page.frame(position(max(0, taken - 4))) // the first few are for the page to settle
+        }
+    }
+
+    private final class Reports: @unchecked Sendable { var all: [(height: Int, lost: Bool)] = [] }
+
+    private func capture(_ page: FakePage, frames: Int, reports: Reports = Reports(), position: @escaping (Int) -> Int) async throws -> ScrollCapture.Outcome {
+        let screen = FakeScreen(page, frames: frames, position: position)
+        let capture = ScrollCapture(scale: 1, grab: { await screen.grab() }) { reports.all.append((height: $0, lost: $1)) }
+        let task = Task { try await capture.run() }
+        screen.done = { task.cancel() }
+        return try await task.value
+    }
+
+    func testACaptureFromStartToDone() async throws {
+        let page = FakePage(page: FakePage.article(4000, seed: 23), header: 64, scrollBar: true), end = page.maxScroll, reports = Reports()
+        var outcome = try await capture(page, frames: 70, reports: reports) { min($0 * 60, end) }
+        XCTAssertNil(outcome.note)
+        assertIsWholePage(page, try XCTUnwrap(outcome.picture), "capture")
+        XCTAssertEqual(reports.all.last?.height, page.page.height)
+        XCTAssertEqual(reports.all.last?.lost, false)
+
+        outcome = try await capture(page, frames: 10) { _ in 0 }
+        XCTAssertNil(outcome.picture, "nothing scrolled")
+        XCTAssertNil(outcome.note)
+
+        outcome = try await capture(page, frames: 60) { $0 < 20 ? $0 * 30 : 2800 }
+        XCTAssertEqual(outcome.picture?.height, 19 * 30 + FakePage.view, "up to where it went too fast")
+        XCTAssertEqual(outcome.note?.contains("The end is missing"), true)
+    }
+
     func testHighlightedRowUnderTheMouseStaysOut() {
         let calm = FakePage(page: FakePage.article(5000, seed: 8))
         var hovering = calm
@@ -227,6 +345,26 @@ final class StitcherTests: XCTestCase {
             XCTAssertEqual(stitcher.add((i % 2 == 0 ? exact : soft).frame(i * 260)), .moved, "step \(i)")
             XCTAssertEqual(Double(stitcher.lastShift), 260, accuracy: 1, "step \(i)")
         }
+    }
+
+    func testLinesThatRoundTheirPositionOneByOne() {
+        // Some lines end up a bit lower at every other position, like in apps that scroll by parts of a pixel.
+        func lines(_ nudge: CGFloat) -> FakePage {
+            var random = SplitMix(state: 4)
+            let p = PixelBuffer(width: FakePage.width, height: 3000, fill: 0xFFFFFF)
+            p.draw { _ in
+                for i in 0..<120 { FakePage.text(FakePage.sentence(9, using: &random), 15, .black).draw(at: CGPoint(x: 240, y: CGFloat(40 + i * 24) + (i % 3 == 0 ? 0 : nudge))) }
+            }
+            return FakePage(page: p)
+        }
+        let even = lines(0), odd = lines(0.5), stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+        var i = 0, at = 0
+        while at < even.maxScroll {
+            XCTAssertNotEqual(stitcher.add((i % 2 == 0 ? even : odd).frame(at), settled: false), .lost, "at \(at)")
+            i += 1
+            at += i % 40 < 20 ? 20 : 3
+        }
+        XCTAssertEqual(Double(stitcher.finish().height), 3000, accuracy: 24)
     }
 
     func testNarrowAndShortAreas() {

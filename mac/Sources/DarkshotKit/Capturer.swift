@@ -101,41 +101,37 @@ final class Capturer {
             Toast.show("That's too small to scroll", "Select a bigger part of the window.", isProblem: true)
             return
         }
-        guard CGPreflightPostEventAccess() else {
-            closeOverlay()
-            CGRequestPostEventAccess()
-            Toast.show("Scrolling needs one more permission", "Turn on Darkshot under Privacy & Security, Accessibility. Then try again.", isProblem: true)
-            return
-        }
         overlay?.hide()
 
-        // Three ways to count: the picture from its top left, AppKit from the bottom left of the main screen, and events from its top left.
+        // Three ways to count: the picture from its top left, AppKit from the bottom left of the main screen, and the mouse from its top left.
         // In whole points: with half ones, macOS resizes every picture a little, and then no two of them match.
         let s = shot.scale
         let left = (CGFloat(area.x) / s).rounded(.up), top = (CGFloat(area.y) / s).rounded(.up)
         let local = CGRect(x: left, y: top, width: (CGFloat(area.right) / s).rounded(.down) - left, height: (CGFloat(area.bottom) / s).rounded(.down) - top)
         let screen = shot.screen.frame, mainHeight = NSScreen.screens[0].frame.height
         let onDesktop = CGRect(x: screen.minX + local.minX, y: screen.maxY - local.maxY, width: local.width, height: local.height)
-        let forEvents = CGRect(x: onDesktop.minX, y: mainHeight - onDesktop.maxY, width: local.width, height: local.height)
+        pointInto(CGRect(x: onDesktop.minX, y: mainHeight - onDesktop.maxY, width: local.width, height: local.height))
 
         let hud = ScrollHud(area: onDesktop, screen: shot.screen) { [weak self] in self?.scrolling?.cancel() }
-        let esc = HotkeyCenter.shared.register(Hotkey(keyCode: 53, [], "Esc")) { [weak self] in self?.scrolling?.cancel() }
+        let keys = [Hotkey(keyCode: 36, [], "↩"), Hotkey(keyCode: 53, [], "Esc")].map { key in
+            HotkeyCenter.shared.register(key) { [weak self] in self?.scrolling?.cancel() }
+        }
         let task = Task {
             try await Task.sleep(for: .milliseconds(120)) // the overlay needs a moment to disappear
             let grab = try await ScreenGrabber.repeated(shot.screen, local)
-            return try await ScrollCapture(area: forEvents, scale: s, grab: grab) { height in Task { @MainActor in hud.update(height) } }.run()
+            return try await ScrollCapture(scale: s, grab: grab) { height, lost in Task { @MainActor in hud.update(height, lost: lost) } }.run()
         }
         scrolling = task
         Task {
             let result = await task.result
             hud.close()
-            HotkeyCenter.shared.unregister(esc)
+            keys.forEach(HotkeyCenter.shared.unregister)
             scrolling = nil
             switch result {
             case .success(let outcome):
                 guard let picture = outcome.picture else {
                     overlay?.show() // back to where it was, drawings included
-                    Toast.show(outcome.note == nil ? "Nothing scrolled there" : "Couldn't follow the page", outcome.note ?? "Select just the part of the window that scrolls, then try again.", isProblem: true)
+                    Toast.show(outcome.note == nil ? "Nothing scrolled there" : "Couldn't follow the page", outcome.note ?? "Press S, scroll down inside the frame, then press Return.", isProblem: true)
                     return
                 }
                 closeOverlay()
@@ -146,6 +142,14 @@ final class Capturer {
                 report("The scrolling capture didn't work", error)
             }
         }
+    }
+
+    /// The mouse has to be over the page for scrolling to work. It goes a bit below the middle, because rows are taken from
+    /// above it: what's highlighted under the mouse stays out of the picture.
+    private func pointInto(_ area: CGRect) {
+        guard let mouse = CGEvent(source: nil)?.location else { return }
+        if area.contains(mouse) && mouse.y >= area.minY + area.height * 0.55 { return }
+        CGWarpMouseCursorPosition(CGPoint(x: area.midX, y: area.minY + area.height * 0.62))
     }
 
     private func edit(_ picture: PixelBuffer, _ scale: CGFloat) {

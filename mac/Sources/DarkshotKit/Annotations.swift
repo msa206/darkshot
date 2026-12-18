@@ -197,21 +197,33 @@ final class TextAnnotation: Annotation {
     }
 }
 
-/// A numbered bubble. It never changes: moving or renumbering one makes a new one, so undo can keep the old one.
-final class StepAnnotation: Annotation {
-    let number: Int, center: CGPoint
-    private let color: RGB, radius: CGFloat
+/// Something placed with a click, which can be dragged somewhere else or erased: a numbered step or a stamp. It never
+/// changes: moving it makes a new one, so undo can keep the old one.
+class PlacedAnnotation: Annotation {
+    let center: CGPoint
+    fileprivate let radius: CGFloat
 
-    init(center: CGPoint, number: Int, color: RGB, radius: CGFloat) {
-        (self.center, self.number, self.color, self.radius) = (center, number, color, radius)
-    }
+    fileprivate init(center: CGPoint, radius: CGFloat) { (self.center, self.radius) = (center, radius) }
+
+    fileprivate var circle: CGRect { CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2) }
+    override var bounds: CGRect { circle.insetBy(dx: -radius * 0.2 - 2, dy: -radius * 0.2 - 2) }
 
     func contains(_ p: CGPoint) -> Bool { hypot(p.x - center.x, p.y - center.y) <= radius * 1.06 } // with the white edge
-    func moved(to p: CGPoint) -> StepAnnotation { StepAnnotation(center: p, number: number, color: color, radius: radius) }
-    func renumbered(_ other: Int) -> StepAnnotation { StepAnnotation(center: center, number: other, color: color, radius: radius) }
+    func moved(to p: CGPoint) -> PlacedAnnotation { fatalError("Every kind has its own") }
+}
 
-    private var circle: CGRect { CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2) }
-    override var bounds: CGRect { circle.insetBy(dx: -radius * 0.2 - 2, dy: -radius * 0.2 - 2) }
+/// A numbered bubble.
+final class StepAnnotation: PlacedAnnotation {
+    let number: Int
+    private let color: RGB
+
+    init(center: CGPoint, number: Int, color: RGB, radius: CGFloat) {
+        (self.number, self.color) = (number, color)
+        super.init(center: center, radius: radius)
+    }
+
+    override func moved(to p: CGPoint) -> PlacedAnnotation { StepAnnotation(center: p, number: number, color: color, radius: radius) }
+    func renumbered(_ other: Int) -> StepAnnotation { StepAnnotation(center: center, number: other, color: color, radius: radius) }
 
     override func draw(in c: CGContext) {
         c.setFillColor(color.cgColor)
@@ -223,6 +235,96 @@ final class StepAnnotation: Annotation {
         let label = NSAttributedString(string: String(number), attributes: [.font: NSFont.systemFont(ofSize: size, weight: .bold), .foregroundColor: color.readableInk.nsColor])
         let box = label.size()
         label.draw(at: CGPoint(x: center.x - box.width / 2, y: center.y - box.height / 2))
+    }
+}
+
+enum Stamp: CaseIterable {
+    case check, cross, warning, question, star, pointer
+
+    var name: String {
+        switch self {
+        case .check: "Check"
+        case .cross: "Cross"
+        case .warning: "Warning"
+        case .question: "Question"
+        case .star: "Star"
+        case .pointer: "Mouse pointer"
+        }
+    }
+}
+
+/// A ready-made mark, each in its own color: a check, a cross, a warning, a question, a star, or a mouse pointer.
+final class StampAnnotation: PlacedAnnotation {
+    let stamp: Stamp
+
+    /// The pointer's outline, with its tip at 0,0, on a grid 20 high.
+    private static let arrow: [(x: CGFloat, y: CGFloat)] = [(0, 0), (0, 17), (4.5, 13), (7.5, 20), (10.2, 18.9), (7.3, 12.1), (12.8, 12.1)]
+
+    init(center: CGPoint, stamp: Stamp, radius: CGFloat) {
+        self.stamp = stamp
+        super.init(center: center, radius: radius)
+    }
+
+    /// The pointer is placed by its tip, so it points at where you clicked.
+    private var arrowBox: CGRect { CGRect(x: center.x, y: center.y, width: radius * 1.3, height: radius * 2) }
+    override var bounds: CGRect { stamp == .pointer ? arrowBox.insetBy(dx: -radius * 0.2 - 2, dy: -radius * 0.2 - 2) : super.bounds }
+
+    override func contains(_ p: CGPoint) -> Bool { stamp == .pointer ? arrowBox.insetBy(dx: -3, dy: -3).contains(p) : super.contains(p) }
+    override func moved(to p: CGPoint) -> PlacedAnnotation { StampAnnotation(center: p, stamp: stamp, radius: radius) }
+
+    private var color: RGB {
+        switch stamp {
+        case .check: RGB(0x22A54B)
+        case .cross: RGB(0xE5302A)
+        case .warning: RGB(0xFF9F0A)
+        case .question: RGB(0x0A7AF0)
+        case .star: RGB(0xFFC21A)
+        case .pointer: RGB(0xFFFFFF)
+        }
+    }
+
+    override func draw(in c: CGContext) {
+        let white = CGColor(gray: 1, alpha: 1), r = radius
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: center.x + x * r, y: center.y + y * r) }
+        c.setFillColor(color.cgColor)
+        c.setStrokeColor(white)
+        c.setLineWidth(max(1.5, r * 0.11))
+        c.setLineCap(.round)
+        c.setLineJoin(.round)
+        switch stamp {
+        case .pointer:
+            c.setStrokeColor(RGB(0x141416).cgColor)
+            c.setLineWidth(max(1, r * 0.1))
+            c.addLines(between: Self.arrow.map { at($0.x / 10, $0.y / 10) })
+            c.closePath()
+        case .star:
+            c.addLines(between: (0..<10).map { i -> CGPoint in
+                let angle = CGFloat(i) * .pi / 5 - .pi / 2, reach: CGFloat = i % 2 == 0 ? 1.08 : 0.47
+                return at(cos(angle) * reach, sin(angle) * reach)
+            })
+            c.closePath()
+        default:
+            c.addEllipse(in: circle)
+        }
+        c.drawPath(using: .fillStroke)
+
+        c.setLineWidth(r * 0.2)
+        switch stamp {
+        case .check:
+            c.addLines(between: [at(-0.42, 0.03), at(-0.13, 0.32), at(0.43, -0.28)])
+            c.strokePath()
+        case .cross:
+            c.strokeLineSegments(between: [at(-0.3, -0.3), at(0.3, 0.3), at(0.3, -0.3), at(-0.3, 0.3)])
+        case .warning:
+            c.strokeLineSegments(between: [at(0, -0.46), at(0, 0.1)])
+            c.setFillColor(white)
+            c.fillEllipse(in: CGRect(x: center.x - r * 0.12, y: center.y + r * 0.31, width: r * 0.24, height: r * 0.24))
+        case .question:
+            let label = NSAttributedString(string: "?", attributes: [.font: NSFont.systemFont(ofSize: r * 1.35, weight: .bold), .foregroundColor: NSColor.white])
+            let box = label.size()
+            label.draw(at: CGPoint(x: center.x - box.width / 2, y: center.y - box.height / 2))
+        case .star, .pointer: break
+        }
     }
 }
 

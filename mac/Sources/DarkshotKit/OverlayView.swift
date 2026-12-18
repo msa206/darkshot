@@ -87,6 +87,7 @@ final class OverlayView: NSView {
             tools.refresh()
             palette.refresh()
             canvas.restyleTyping()
+            if !tools.isHidden { placeStrips() } // the stamps make the toolbar longer
             updateCursor()
         }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
@@ -201,7 +202,7 @@ final class OverlayView: NSView {
         grip = mode == .screenshot ? area.map { Selection.hitTest($0, p, reach: 7 * scale) } ?? [] : []
         let isDrawing = area != nil && drawing.tool != nil
         updatePointer()
-        if drawing.pointedStep != nil && (isDrawing || clicks == 1) {
+        if drawing.pointedItem != nil && (isDrawing || clicks == 1) {
             drawing.press(cursor.center)
             drag = .draw
         } else if grip.isEdge || grip == .inside && !isDrawing, let area {
@@ -265,13 +266,13 @@ final class OverlayView: NSView {
         }
     }
 
-    /// Right click: erase a numbered step. Anywhere else it's a step back.
+    /// Right click: erase a numbered step or a stamp. Anywhere else it's a step back.
     func rightClick(at p: CGPoint) {
         if drag == .none && !isOnToolbar {
             cursor = pixel(p)
             refresh()
         }
-        if drawing.eraseStep() { refresh() } else { stepBack() }
+        if drawing.eraseItem() { refresh() } else { stepBack() }
     }
 
     /// Put the tool away, then the selection, then close.
@@ -379,9 +380,8 @@ final class OverlayView: NSView {
         let showStrips = isReady && drag != .adjust
         tools.isHidden = !showStrips
         actions.isHidden = !showStrips
-        if showStrips, let area {
-            let placed = StripPlacement.place(area: points(area), screen: bounds, tools: tools.frame.size, actions: actions.frame.size, gap: 10)
-            (tools.frame, actions.frame) = (placed.tools, placed.actions)
+        if showStrips {
+            placeStrips()
         } else {
             palette.isHidden = true
             tip.isHidden = true
@@ -408,6 +408,12 @@ final class OverlayView: NSView {
         if !hint.isHidden { placeHint() }
         updatePointer()
         updateCursor()
+    }
+
+    private func placeStrips() {
+        guard let area else { return }
+        let placed = StripPlacement.place(area: points(area), screen: bounds, tools: tools.frame.size, actions: actions.frame.size, gap: 10)
+        (tools.frame, actions.frame) = (placed.tools, placed.actions)
     }
 
     /// Tells the drawing where the mouse is, as long as a click would land in it.
@@ -464,7 +470,7 @@ final class OverlayView: NSView {
             NSCursor.arrow.set()
             cursorSetAt = Date()
         }
-        if drawing.pointedStep != nil { (drag == .draw ? NSCursor.closedHand : .pointingHand).set(); return }
+        if drawing.pointedItem != nil { (drag == .draw ? NSCursor.closedHand : .pointingHand).set(); return }
         if drawing.replacesCursor { NSCursor.invisible.set(); return }
         guard mode == .screenshot, let area, drag != .select, drag != .draw else { NSCursor.crosshair.set(); return }
         let held = drag == .adjust ? grip : Selection.hitTest(area, cursor.center, reach: 7 * scale)
@@ -510,12 +516,12 @@ enum Shortcuts {
         }
     }
 
-    /// Undo, redo, the one-letter tool keys, and the keys for numbered steps.
+    /// Undo, redo, the one-letter tool keys, and the keys for numbered steps and stamps.
     static func edit(code: UInt16, _ character: Character?, _ mods: NSEvent.ModifierFlags, _ drawing: Drawing, isRepeat: Bool) -> Bool {
         if character == "z" && mods == .command { drawing.undo(); return true }
         if character == "z" && mods == [.command, .shift] { drawing.redo(); return true }
         guard mods.isEmpty else { return false }
-        if code == 51 || code == 117 { return drawing.eraseStep() } // both delete keys
+        if code == 51 || code == 117 { return drawing.eraseItem() } // both delete keys
         if let character, let digit = Int(String(character)) { return isRepeat || drawing.typeDigit(digit) }
         guard let tool = Tool.allCases.first(where: { $0.key == character }) else { return false }
         drawing.toggle(tool)

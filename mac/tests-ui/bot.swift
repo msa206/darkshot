@@ -32,8 +32,8 @@ func until(_ seconds: Double, _ done: () -> Bool) -> Double? {
 
 // MARK: Keyboard and mouse
 
-let keys: [Character: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "b": 11, "r": 15, "t": 17, "2": 19, "5": 23, "l": 37, "n": 45, "m": 46, "p": 35, "g": 5, "k": 40, " ": 49]
-let esc: CGKeyCode = 53
+let keys: [Character: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "b": 11, "r": 15, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "i": 34, "l": 37, "n": 45, "m": 46, "p": 35, "g": 5, "k": 40, " ": 49]
+let esc: CGKeyCode = 53, enter: CGKeyCode = 36
 func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
     for down in [true, false] {
         let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
@@ -213,6 +213,18 @@ shot("07-steps-typed-5-and-25")
 press("c"); move(690, 300); shot("07-steps-color-picker"); press("c")
 check("C goes back", isOpen(overlay))
 
+// Stamps
+press("i")
+for (i, key) in ["1", "2", "3", "4", "5", "6"].enumerated() { press(Character(key)); click(200 + Double(i) * 70, 540) }
+move(600, 340)
+let stamped = shot("07-stamps")
+func isStamp(_ x: Int, _ red: Double, _ green: Double, _ blue: Double) -> Bool { // below the white mark
+    guard let c = stamped?.colorAt(x: x, y: 552) else { return false }
+    return abs(c.redComponent - red) + abs(c.greenComponent - green) + abs(c.blueComponent - blue) < 0.35
+}
+check("stamps are placed", isStamp(200, 0.13, 0.65, 0.29) && isStamp(270, 0.9, 0.19, 0.16) && isStamp(340, 1, 0.62, 0.04) && isStamp(410, 0.04, 0.48, 0.94))
+press("i")
+
 // The size at the mouse
 func turnWheel(_ lines: Int32) { CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: lines, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap); wait(0.1) }
 func isRed(_ now: NSBitmapImageRep?, _ x: Int, _ y: Int) -> Bool { now?.colorAt(x: x, y: y).map { $0.redComponent > 0.7 && $0.greenComponent < 0.5 && $0.blueComponent < 0.5 } ?? false }
@@ -257,37 +269,55 @@ let didMeasure = copied { click(700, 105) }
 check("ruler", didMeasure && (board.string(forType: .string) ?? "").range(of: #"^\d+ x \d+$"#, options: .regularExpression) != nil, board.string(forType: .string) ?? "")
 
 // Scrolling capture
-func scroll(_ name: String, _ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, stopAfter: Double? = nil) {
+func turnPage(_ pixels: Int32) { CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -pixels, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap); wait(0.03) }
+func turnPage(_ pixels: Int32, times: Int) { for _ in 0..<times { turnPage(pixels) } }
+/// Selects an area, presses S, scrolls like a person would and finishes. Returns how tall the picture is.
+@discardableResult func scroll(_ name: String, _ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, finish: CGKeyCode = enter, _ turn: () -> Void) -> Int {
     openOverlay("overlay for \(name)", "2", [.maskCommand, .maskShift])
     drag(x1, y1, x2, y2)
     press("s")
-    wait(stopAfter ?? 2.5)
-    if stopAfter != nil { press(esc) } else { shot("20-\(name)-scrolling") }
-    let took = until(90) { isOpen("Scrolling capture") || isOpen(overlay) }
-    guard isOpen("Scrolling capture") else { check("scroll \(name)", false, "no editor"); shot("21-\(name)-failed"); press(esc); wait(0.5); return }
+    wait(1); shot("20-\(name)-start")
+    turn()
+    shot("20-\(name)-scrolled")
+    press(finish)
+    let took = until(20) { isOpen("Scrolling capture") || isOpen(overlay) }
+    guard isOpen("Scrolling capture") else { check("scroll \(name)", false, "no editor"); shot("21-\(name)-failed"); press(esc); wait(0.5); return 0 }
     wait(1.2); shot("21-\(name)-editor")
     check("editor is in front", inFront() == "Darkshot", inFront())
-    if stopAfter == nil, let w = windows("Darkshot").first(where: { $0.name.hasPrefix("Scrolling capture") })?.frame {
+    if name == "chrome", let w = windows("Darkshot").first(where: { $0.name.hasPrefix("Scrolling capture") })?.frame {
         press("n"); for dx in [-120.0, -40, 40] { click(w.midX + dx, w.midY) }
         move(w.midX, w.midY + 120); shot("21-\(name)-editor-steps-123")
         drag(w.midX - 40, w.midY, w.midX - 40, w.midY + 80)
         rightClick(w.midX - 120, w.midY); move(w.midX, w.midY + 120); shot("21-\(name)-editor-steps-1-erased-2-moved")
+        press("i"); press("5"); click(w.midX + 120, w.midY); move(w.midX, w.midY + 120); shot("21-\(name)-editor-stamps")
     }
     let did = copied { press("c", .maskCommand) }
     wait(0.5)
     let tall = did ? board.data(forType: .png) : nil
     try? tall?.write(to: out.appendingPathComponent("22-\(name)-result.png"))
     let size = tall.flatMap(NSBitmapImageRep.init(data:))
-    check("scroll \(name)", (size?.pixelsHigh ?? 0) > 900, "\(size?.pixelsWide ?? 0)x\(size?.pixelsHigh ?? 0) after \(String(format: "%.1f", took ?? 0)) s")
+    check("scroll \(name)", (size?.pixelsHigh ?? 0) > 900, "\(size?.pixelsWide ?? 0)x\(size?.pixelsHigh ?? 0), done after \(String(format: "%.1f", took ?? 0)) s")
     check("editor closes after copying", !isOpen("Scrolling capture"))
+    return size?.pixelsHigh ?? 0
 }
 if let w = windows("Google Chrome").max(by: { $0.frame.width < $1.frame.width })?.frame {
-    scroll("stopped", w.minX + 6, w.minY + 40, w.maxX - 6, w.maxY - 6, stopAfter: 1.5)
-    move(w.midX, w.midY); click(w.midX, w.midY); press(CGKeyCode(115)); wait(1) // Home
-    scroll("chrome", w.minX + 6, w.minY + 40, w.maxX - 6, w.maxY - 6)
+    func top() { move(w.midX, w.midY); click(w.midX, w.midY); press(CGKeyCode(115)); wait(1) } // Home
+    func capture(_ name: String, finish: CGKeyCode = enter, _ turn: () -> Void) -> Int { scroll(name, w.minX + 6, w.minY + 40, w.maxX - 6, w.maxY - 6, finish: finish, turn) }
+    _ = capture("a-bit-then-esc", finish: esc) { turnPage(40, times: 30) }
+    top()
+    let whole = capture("chrome") { turnPage(40, times: 300) }
+    top()
+    let recovered = capture("too-fast") {
+        turnPage(40, times: 20)
+        turnPage(2500); wait(1); shot("20-too-fast-warning")
+        for _ in 0..<60 { turnPage(-40) }
+        wait(0.5); shot("20-too-fast-recovered")
+        turnPage(40, times: 340)
+    }
+    check("too fast and back up loses nothing", whole > 5000 && abs(whole - recovered) <= 2, "\(whole) and \(recovered)")
 }
 openOverlay("overlay for nothing to scroll", "2", [.maskCommand, .maskShift])
-drag(880, 120, 1010, 600); press("s"); wait(1)
+drag(880, 120, 1010, 600); press("s"); wait(1); press(enter)
 check("overlay comes back when nothing scrolls", until(15) { isOpen(overlay) } != nil); wait(0.5); shot("23-nothing-scrolled")
 press(esc); wait(0.5)
 
@@ -368,8 +398,10 @@ if until(12, { displays().count == 2 }) == nil {
         openOverlay("overlay for scrolling on Retina", "2", [.maskCommand, .maskShift])
         drag(w.minX + 6, w.minY + 40, w.maxX - 2, w.maxY - 6); _ = both("46-retina-area")
         press("s")
-        for i in 1...5 { wait(0.5); _ = both("47-retina-scrolling-\(i)"); log("mouse \(CGEvent(source: nil)?.location ?? .zero), darkshot windows \(windows("Darkshot").map { "\($0.name) \($0.frame)" })") }
-        let took = until(60) { isOpen("Scrolling capture") || isOpen(overlay) }
+        wait(1)
+        for i in 1...5 { turnPage(40, times: 70); _ = both("47-retina-scrolling-\(i)"); log("mouse \(CGEvent(source: nil)?.location ?? .zero), darkshot windows \(windows("Darkshot").map { "\($0.name) \($0.frame)" })") }
+        press(enter)
+        let took = until(20) { isOpen("Scrolling capture") || isOpen(overlay) }
         wait(1); _ = both("48-retina-editor")
         check("scrolling on Retina", isOpen("Scrolling capture") && inFront() == "Darkshot", String(format: "%.1f s, \(inFront()) in front", took ?? -1))
         let did = copied { press("c", .maskCommand) }; wait(0.6)

@@ -1,6 +1,6 @@
-import AppKit
+import Foundation
 
-/// Scrolls whatever is under an area of the screen and captures it as one tall picture.
+/// Watches an area of the screen while the user scrolls it, and joins what goes by into one tall picture.
 final class ScrollCapture: @unchecked Sendable {
     private static let maxHeight = 30_000, maxPixels = 60_000_000
 
@@ -12,90 +12,78 @@ final class ScrollCapture: @unchecked Sendable {
     }
 
     private let grab: @Sendable () async throws -> PixelBuffer
-    private let size: CGSize, scale: CGFloat, mouse: CGPoint
-    private let progress: @Sendable (Int) -> Void
+    private let scale: CGFloat
+    private let progress: @Sendable (Int, Bool) -> Void
+    private let clock = ContinuousClock()
 
     /// - Parameters:
     ///   - grab: takes a picture of the area.
-    ///   - area: in points, in desktop coordinates that count from the top left of the main screen.
-    ///   - progress: gets the height so far.
-    init(area: CGRect, scale: CGFloat, grab: @escaping @Sendable () async throws -> PixelBuffer, progress: @escaping @Sendable (Int) -> Void) {
-        (self.grab, self.size, self.scale, self.progress) = (grab, area.size, scale, progress)
-        // Below the middle, because rows are taken from above it: a row highlighted by the mouse stays out of the picture.
-        mouse = CGPoint(x: area.midX, y: area.minY + area.height * 0.62)
+    ///   - progress: gets the height so far, and whether it lost track of the page because that went by too fast.
+    init(scale: CGFloat, grab: @escaping @Sendable () async throws -> PixelBuffer, progress: @escaping @Sendable (Int, Bool) -> Void) {
+        (self.scale, self.grab, self.progress) = (scale, grab, progress)
     }
 
-    /// Cancelling the task ends the capture early and keeps what was collected.
+    /// Cancelling the task means the user has everything they want.
     func run() async throws -> Outcome {
-        let before = CGEvent(source: nil)?.location
-        defer { if let before { CGWarpMouseCursorPosition(before) } }
-
-        let first = try await grabSettled()
-        let stitcher = Stitcher(width: first.width, height: first.height, scale: scale)
-        _ = stitcher.add(first)
-        CGWarpMouseCursorPosition(mouse)
+        var before = try await grabSettled(250)
+        let width = before.width, height = before.height
+        let stitcher = Stitcher(width: width, height: height, scale: scale)
+        _ = stitcher.add(before)
 
         var note: String?
-        // A Mac can scroll by exact distances. A small step first, to see how far this app really goes, then bigger ones.
-        var step = min(80, size.height * 0.35), still = 0
-        while !Task.isCancelled && still < 3 {
-            if stitcher.totalHeight >= Self.maxHeight || stitcher.totalHeight * first.width >= Self.maxPixels {
+        var wasSettled = true, lost = false
+        var lostSince: ContinuousClock.Instant?
+        var said = (height: height, lost: false)
+        while !Task.isCancelled {
+            if stitcher.totalHeight >= Self.maxHeight || stitcher.totalHeight * width >= Self.maxPixels {
                 note = "Stopped at \(stitcher.totalHeight.formatted()) pixels, the longest picture Darkshot makes."
                 break
             }
-            CGWarpMouseCursorPosition(mouse)
-            scroll(by: step)
-            let expected = Int(step * scale)
-            var result = stitcher.add(try await grabSettled(), expected: expected)
-            var retries = 0
-            while result != .moved && retries < (result == .lost ? 4 : 1) && !Task.isCancelled {
-                await pause(150) // still loading, or still animating
-                result = stitcher.add(try await grabSettled(), expected: expected)
-                retries += 1
+            let now = try await grab()
+            let settled = Self.isSame(now, before)
+            before = now
+            if !settled || !wasSettled {
+                lost = stitcher.add(now, settled: settled) == .lost
+                lostSince = lost ? lostSince ?? clock.now : nil
             }
-            switch result {
-            case .lost:
-                if !Task.isCancelled { note = "Stopped early because the page changed while it scrolled." }
-                still = .max
-            case .still: still += 1
-            case .moved:
-                still = 0
-                progress(stitcher.totalHeight)
-                // Some apps go further or less far than asked. Aim for about a third of the area at a time.
-                let ratio = max(0.2, min(5, CGFloat(abs(stitcher.lastShift)) / scale / step))
-                step = max(10, size.height * 0.35 / ratio)
-            }
+            wasSettled = settled
+            // A page that's still loading can look lost for a moment.
+            let isLost = lostSince.map { clock.now - $0 > .milliseconds(150) } ?? false
+            let status = (height: stitcher.totalHeight, lost: isLost)
+            if status != said { progress(status.height, status.lost) }
+            said = status
+            await pause(settled ? 20 : 5)
         }
-        guard stitcher.hasMoved else { return Outcome(note: note == nil ? nil : "It scrolled, but the pictures don't fit together. Try a bigger area, without a video or animation in it.") }
-        if let before { CGWarpMouseCursorPosition(before) }
-        _ = stitcher.add(try await grabSettled()) // once more without the mouse over it
+
+        // Once more, in case the page was still moving or the mouse was over it.
+        if note == nil { lost = stitcher.add(try await grabSettled(600)) == .lost }
+        guard stitcher.totalHeight > height else { return Outcome(note: lost ? "It went by too fast. Try again and scroll slower." : nil) }
+        if lost { note = "The end is missing, because the page went by too fast there." }
         return Outcome(picture: stitcher.finish(), note: note)
     }
 
-    /// Waits for smooth scrolling to finish. Gives up after a while, because a video never settles.
-    private func grabSettled() async throws -> PixelBuffer {
+    /// Waits for the page to stop moving. Gives up after a while, because a video never does.
+    private func grabSettled(_ patience: Int) async throws -> PixelBuffer {
         await pause(50)
         var before = try await grab()
-        let clock = ContinuousClock(), start = clock.now
-        while clock.now - start < .milliseconds(600) {
+        let start = clock.now
+        while clock.now - start < .milliseconds(patience) {
             await pause(25)
             let now = try await grab()
-            if memcmp(now.pixels.baseAddress!, before.pixels.baseAddress!, now.pixels.count * 4) == 0 { return now }
+            if Self.isSame(now, before) { return now }
             before = now
         }
         return before
     }
 
-    /// Like `Task.sleep`, but a cancelled task still waits. The last frames matter after Stop too.
+    private static func isSame(_ a: PixelBuffer, _ b: PixelBuffer) -> Bool {
+        memcmp(a.pixels.baseAddress!, b.pixels.baseAddress!, a.pixels.count * 4) == 0
+    }
+
+    /// Like `Task.sleep`, but a cancelled task still waits. The last frames matter after Done too.
     private func pause(_ milliseconds: Int) async {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + .milliseconds(milliseconds)) { done.resume() }
         }
-    }
-
-    private func scroll(by points: CGFloat) {
-        let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -Int32(points.rounded()), wheel2: 0, wheel3: 0)
-        event?.location = mouse
-        event?.post(tap: .cghidEventTap)
     }
 }

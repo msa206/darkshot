@@ -1,7 +1,7 @@
 import AppKit
 
 enum Tool: CaseIterable {
-    case arrow, box, line, pen, highlighter, text, step, pixelate
+    case arrow, box, line, pen, highlighter, text, step, stamp, pixelate
 
     var label: String {
         switch self {
@@ -12,6 +12,7 @@ enum Tool: CaseIterable {
         case .highlighter: "Highlighter"
         case .text: "Text"
         case .step: "Numbered steps"
+        case .stamp: "Stamps"
         case .pixelate: "Pixelate"
         }
     }
@@ -25,6 +26,7 @@ enum Tool: CaseIterable {
         case .highlighter: "h"
         case .text: "t"
         case .step: "n"
+        case .stamp: "i"
         case .pixelate: "b"
         }
     }
@@ -38,12 +40,13 @@ enum Tool: CaseIterable {
         case .highlighter: "highlighter"
         case .text: "textformat"
         case .step: "1.circle"
+        case .stamp: "star"
         case .pixelate: "checkerboard.rectangle"
         }
     }
 
     /// Placed with a click instead of a drag.
-    var isSingleClick: Bool { self == .text || self == .step }
+    var isSingleClick: Bool { self == .text || self == .step || self == .stamp }
 }
 
 /// What's been drawn on a picture, with undo, and which tool, color and size are up next.
@@ -59,16 +62,16 @@ final class Drawing {
     /// Everything undo brings back.
     private struct State { let items: [Annotation], typedNext: Int? }
 
-    /// The step being dragged: where it was, where it is now, and where the mouse took it.
-    private struct Held { let before: StepAnnotation; var now: StepAnnotation; let from: CGPoint }
+    /// The step or stamp being dragged: where it was, where it is now, and where the mouse took it.
+    private struct Held { let before: PlacedAnnotation; var now: PlacedAnnotation; let from: CGPoint }
 
     /// The last digit, in case more follow. Without a step, it was for the next one.
     private struct Typed { let before: StepAnnotation?, after: StepAnnotation?, number: Int, time: Date }
 
     private(set) var items: [Annotation] = []
     private(set) var draft: Annotation?
-    /// The step that a click would place. Shown faded, and never part of the picture.
-    private(set) var preview: StepAnnotation?
+    /// The step or stamp that a click would place. Shown faded, and never part of the picture.
+    private(set) var preview: PlacedAnnotation?
     /// The crosshair at the mouse, around a dot as thick as the next line. Not outside the part that shows drawings.
     private(set) var brush: BrushTip?
     /// The mouse pointer while drawing.
@@ -101,12 +104,21 @@ final class Drawing {
         }
     }
 
+    /// The stamp a click places.
+    var stamp = Stamp.check {
+        didSet {
+            guard stamp != oldValue else { return }
+            updatePreview()
+            onChange()
+        }
+    }
+
     /// Where the mouse is, or nil when a click wouldn't land on the picture. Whoever shows the drawing keeps this up to date.
     var pointer: CGPoint? {
         didSet { if pointer != oldValue { updatePreview() } }
     }
 
-    /// Steps can't be dragged out of this part, or out of the picture when it's nil.
+    /// Steps and stamps can't be dragged out of this part, or out of the picture when it's nil.
     var limits: CGRect?
 
     private var area: CGRect { limits ?? picture.bounds.cgRect }
@@ -140,8 +152,8 @@ final class Drawing {
     // MARK: The mouse, in picture pixels
 
     func press(_ p: CGPoint) {
-        if let step = step(at: p) {
-            held = Held(before: step, now: step, from: p)
+        if let item = item(at: p) {
+            held = Held(before: item, now: item, from: p)
             updatePreview()
             return
         }
@@ -152,6 +164,7 @@ final class Drawing {
             remember()
             typedNext = nil
             show(items + [step])
+        case .stamp: add(nextStamp(at: p))
         case .arrow: draft = ArrowAnnotation(start: p, color: color, width: line)
         case .box: draft = BoxAnnotation(start: p, color: color, width: line)
         case .line: draft = LineAnnotation(start: p, color: color, width: line)
@@ -190,7 +203,7 @@ final class Drawing {
         if !finished.isEmpty { add(finished) }
     }
 
-    /// Drops what's being drawn, or puts the step being dragged back.
+    /// Drops what's being drawn, or puts the step or stamp being dragged back.
     @discardableResult
     func cancelDraft() -> Bool {
         if let held {
@@ -248,18 +261,18 @@ final class Drawing {
         onChange()
     }
 
-    // MARK: Numbered steps
+    // MARK: Numbered steps and stamps
 
     private var steps: [StepAnnotation] { items.compactMap { $0 as? StepAnnotation } }
 
-    /// The placed step under the mouse, or the one being dragged. Other tools draw over steps instead.
-    var pointedStep: StepAnnotation? { held?.now ?? pointer.flatMap { step(at: $0) } }
+    /// The step or stamp under the mouse, or the one being dragged. Other tools draw over them instead.
+    var pointedItem: PlacedAnnotation? { held?.now ?? pointer.flatMap { item(at: $0) } }
 
-    /// True while the canvas draws the mouse pointer itself, as the next step or the next line's thickness.
-    var replacesCursor: Bool { showsNextStep || brush != nil }
+    /// True while the canvas draws the mouse pointer itself, as the next step or stamp, or the next line's thickness.
+    var replacesCursor: Bool { showsNextItem || brush != nil }
 
-    /// True while the next step follows the mouse.
-    var showsNextStep: Bool { preview != nil }
+    /// True while the next step or stamp follows the mouse.
+    var showsNextItem: Bool { preview != nil }
 
     /// The typed number, or else the first one that's free after the last step placed.
     var nextNumber: Int {
@@ -274,15 +287,26 @@ final class Drawing {
         StepAnnotation(center: p, number: nextNumber, color: color, radius: (8 + CGFloat(size) * 1.5) * scale)
     }
 
-    private func step(at p: CGPoint) -> StepAnnotation? {
-        tool == nil || tool == .step ? steps.last { $0.contains(p) } : nil
+    private func nextStamp(at p: CGPoint) -> StampAnnotation {
+        StampAnnotation(center: p, stamp: stamp, radius: (9 + CGFloat(size) * 2) * scale)
+    }
+
+    /// With no tool, steps and stamps can be moved. With one of them, only that kind.
+    private func item(at p: CGPoint) -> PlacedAnnotation? {
+        let placed = items.compactMap { $0 as? PlacedAnnotation }
+        switch tool {
+        case nil: return placed.last { $0.contains(p) }
+        case .step: return placed.last { $0 is StepAnnotation && $0.contains(p) }
+        case .stamp: return placed.last { $0 is StampAnnotation && $0.contains(p) }
+        default: return nil
+        }
     }
 
     private func nextBrush(at p: CGPoint) -> BrushTip? {
         switch tool {
         case .arrow, .box, .line, .pen: BrushTip(center: p, width: lineWidth, color: color, isHighlighter: false, scale: scale)
         case .highlighter: BrushTip(center: p, width: markerWidth, color: color, isHighlighter: true, scale: scale)
-        case .text, .step, .pixelate, nil: nil
+        case .text, .step, .stamp, .pixelate, nil: nil
         }
     }
 
@@ -293,7 +317,10 @@ final class Drawing {
         if let brush { onRedraw(brush.bounds) }
 
         let before = preview
-        if tool == .step, let pointer, pointedStep == nil { preview = nextStep(at: pointer) } else { preview = nil }
+        preview = nil
+        if let pointer, pointedItem == nil {
+            if tool == .step { preview = nextStep(at: pointer) } else if tool == .stamp { preview = nextStamp(at: pointer) }
+        }
         if let before { onRedraw(before.bounds) }
         if let preview { onRedraw(preview.bounds) }
     }
@@ -311,14 +338,16 @@ final class Drawing {
         show(items.map { item -> Annotation in item === held.now ? moved : item })
     }
 
-    /// Removes the step under the mouse. The ones that count on from it move up, so 1 2 3 4 without the 2 is 1 2 3.
-    /// Numbers after a gap stay as they are, because that gap was made on purpose.
+    /// Removes the step or stamp under the mouse. The steps that count on from it move up, so 1 2 3 4 without the 2 is
+    /// 1 2 3. Numbers after a gap stay as they are, because that gap was made on purpose.
     @discardableResult
-    func eraseStep() -> Bool {
-        guard let step = pointedStep else { return false }
+    func eraseItem() -> Bool {
+        guard let erased = pointedItem else { return false }
         remember()
         held = nil
-        let rest = items.filter { $0 !== step }, taken = Set(rest.compactMap { ($0 as? StepAnnotation)?.number })
+        let rest = items.filter { $0 !== erased }
+        guard let step = erased as? StepAnnotation else { show(rest); return true }
+        let taken = Set(rest.compactMap { ($0 as? StepAnnotation)?.number })
         var last = step.number
         if !taken.contains(last) { while taken.contains(last + 1) { last += 1 } }
         show(rest.map { item -> Annotation in
@@ -328,10 +357,15 @@ final class Drawing {
         return true
     }
 
-    /// Changes the number under the mouse, or else the next one. Digits typed quickly make one number.
+    /// Changes the number under the mouse, or else the next one. Digits typed quickly make one number. With stamps,
+    /// picks one of them.
     @discardableResult
     func typeDigit(_ digit: Int) -> Bool {
-        let step = pointedStep
+        if tool == .stamp {
+            if Stamp.allCases.indices.contains(digit - 1) { stamp = Stamp.allCases[digit - 1] }
+            return true
+        }
+        let step = pointedItem as? StepAnnotation
         guard step != nil || tool == .step else { return false }
         if held != nil { return true } // not halfway through a drag
 

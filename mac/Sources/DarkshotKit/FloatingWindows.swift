@@ -94,24 +94,26 @@ enum Toast {
     }
 }
 
-/// Shown during a scrolling capture: a frame around the area, and a pill with the height so far and Stop.
+/// Shown during a scrolling capture: a frame around the area, and a pill that says what to do and how tall the picture is.
 @MainActor
 final class ScrollHud {
     private let frame: FloatingWindow, pill: FloatingWindow
-    private let height = NSTextField(labelWithAttributedString: Theme.label("Scrolling", size: 13, color: Theme.muted))
+    private static let start = "Scroll down inside the frame"
+    private let border = NSView(), text = NSTextField(labelWithAttributedString: Theme.label(ScrollHud.start, size: 13))
+    private let startHeight: Int
 
     /// - Parameter area: in AppKit's desktop coordinates, which count from the bottom.
-    init(area: CGRect, screen: NSScreen, stop: @escaping () -> Void) {
-        let border = NSView()
+    init(area: CGRect, screen: NSScreen, done: @escaping () -> Void) {
+        startHeight = Int((area.height * screen.backingScaleFactor).rounded())
         border.wantsLayer = true
         border.layer?.borderColor = Theme.accent.cgColor
         border.layer?.borderWidth = 3
         border.layer?.cornerRadius = 2
         frame = FloatingWindow(border, frame: area.insetBy(dx: -3, dy: -3), ignoresMouse: true)
 
-        let button = IconButton("Stop", keys: "Esc", symbol: "stop.fill", title: "Stop", action: stop)
-        height.widthAnchor.constraint(greaterThanOrEqualToConstant: 76).isActive = true
-        let row = NSStackView(views: [height, button])
+        let button = IconButton("Done", keys: "↩", symbol: "return", title: "Done", action: done)
+        text.widthAnchor.constraint(equalToConstant: 225).isActive = true // the longest message, so the button stays where it is
+        let row = NSStackView(views: [text, button])
         row.spacing = 10
         let panel = FloatingView(), room: CGFloat = 12
         panel.fill(with: row, padding: 8)
@@ -128,7 +130,14 @@ final class ScrollHud {
         pill.orderFrontRegardless()
     }
 
-    func update(_ pixels: Int) { height.attributedStringValue = Theme.label("\(pixels.formatted()) px", size: 13, color: Theme.muted) }
+    /// - Parameters:
+    ///   - height: in pixels, so far.
+    ///   - lost: the page went by too fast to follow.
+    func update(_ height: Int, lost: Bool) {
+        let message = lost ? "Too fast. Scroll back up a little" : height <= startHeight ? Self.start : "Keep scrolling. \(height.formatted()) px so far"
+        text.attributedStringValue = Theme.label(message, size: 13, color: lost ? Theme.warning : Theme.text)
+        border.layer?.borderColor = (lost ? Theme.warning : Theme.accent).cgColor
+    }
 
     func close() {
         frame.close()

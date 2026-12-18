@@ -15,6 +15,16 @@ final class Stitcher {
     private var slices: [PixelBuffer] = []
     private var last: Frame?
 
+    /// The frame after `last`, until the page has moved far enough to use it, and how far that is.
+    private var held: Frame?
+    private var heldShift = 0
+
+    /// The lowest frame so far. The result ends with its bottom half, also when the page went back up since.
+    private var furthest: Frame?
+
+    /// How far down the page the last and the lowest frame are, counted from the first.
+    private var position = 0, reach = 0
+
     /// Cells that stayed put the last time the page moved: headers, sidebars, chat bubbles.
     private var stuck: [Bool]
 
@@ -28,10 +38,10 @@ final class Stitcher {
     /// The row of the last frame up to which the result is complete. Can be past the frame after scrolling back up.
     private var done = 0
 
-    /// Rows collected so far, counting the part of the last frame that will be added at the end.
-    private(set) var totalHeight = 0
+    /// How tall the result would be now.
+    var totalHeight: Int { max(reach, position + heldShift) + height }
 
-    /// How far the page moved between the last two frames.
+    /// How far the page moved the last time it did.
     private(set) var lastShift = 0
     private(set) var hasMoved = false
 
@@ -45,48 +55,73 @@ final class Stitcher {
         bottom = height
     }
 
-    /// - Parameter expected: how far the page should have moved, if known. Only used when the two frames share nothing but empty space.
-    func add(_ picture: PixelBuffer, expected: Int = 0) -> Step {
+    /// - Parameters:
+    ///   - expected: how far the page should have moved, if known. Only used when the frames themselves can't tell.
+    ///   - settled: false while the page is still moving. Rows are then only taken when waiting longer would lose them.
+    /// - Returns: what the page did since the previous frame. After lost, going back to a place it has seen picks it up again.
+    func add(_ picture: PixelBuffer, expected: Int = 0, settled: Bool = true) -> Step {
         let next = Frame(picture, strips: strips, usableWidth: usableWidth)
         guard let old = last else {
-            last = next
+            (last, furthest) = (next, next)
             done = height / 2
             take(next, 0, done)
             return .still
         }
-        guard let shift = findShift(old, next, expected: expected) else { return .lost }
-        if shift == 0 {
-            last = next // same place, but maybe an image finished loading
-            return .still
-        }
 
-        // Everything up to `done` is in the result already. In the new frame that spot is `shift` rows higher.
-        // If that puts it behind a sticky header, take the hidden rows from the old frame first.
-        findEdges(old, next, shift)
-        watchScrollBar(old.picture, next.picture, shift)
-        let shadow = top > 0 ? Int(12 * scale) : 0 // a sticky header often casts one on the page below it
-        let hidden = top + shadow - (done - shift)
-        if hidden > 0 && done < height {
-            let upTo = min(done + hidden, height)
-            take(old, done, upTo)
-            done = upTo
+        // Compare with the frame just before it. In a table of identical rows, only that tells which way the page went.
+        guard let moved = findShift(held ?? old, next, guess: expected != 0 ? expected : lastShift) else { return .lost }
+        if moved != 0 { lastShift = moved }
+        // Use the one before while it's still in reach, and when it's the lowest point before going back up.
+        let turned = moved < 0 && position + heldShift > reach
+        if let held, turned || Double(abs(heldShift + moved)) > Double(height) * 0.6 { use(held, heldShift) }
+
+        // The first move is always used, because it shows what doesn't move along.
+        var shift = heldShift + moved
+        if shift == 0 || !hasMoved || Double(abs(shift)) >= Double(height) * (settled ? 0.1 : 0.3) {
+            // Pages can move by half a pixel. Comparing directly keeps that from adding up.
+            if held != nil, shift != 0, let last, let direct = findShift(last, next, guess: shift), abs(direct - shift) <= 3 { shift = direct }
+            use(next, shift)
+        } else {
+            (held, heldShift) = (next, shift)
         }
-        done -= shift
-        stuck = findStuck(old, next, shift)
-        last = next
-        if done < height / 2 {
-            take(next, max(0, done), height / 2)
-            done = height / 2
-        }
-        (lastShift, hasMoved) = (shift, true)
-        totalHeight = slices.reduce(0) { $0 + $1.height } + max(0, height - done)
-        return .moved
+        return moved == 0 ? .still : .moved
     }
 
-    /// Adds the rest of the last frame and returns the whole picture, without the scroll bar if there was one.
+    /// Takes the rows that `next` adds to the result, and continues from there.
+    private func use(_ next: Frame, _ shift: Int) {
+        guard let old = last, let lowest = furthest else { return }
+        (last, held, heldShift) = (next, nil, 0)
+        if shift != 0 {
+            // Everything up to `done` is in the result already. In the new frame that spot is `shift` rows higher.
+            // If that puts it behind a sticky header, take the hidden rows from the lowest frame first.
+            findEdges(old, next, shift)
+            watchScrollBar(old.picture, next.picture, shift)
+            let shadow = top > 0 ? Int(12 * scale) : 0 // a sticky header often casts one on the page below it
+            let hidden = top + shadow - (done - shift)
+            if hidden > 0 {
+                let above = reach - position, upTo = min(done - above + hidden, height)
+                take(lowest, done - above, upTo)
+                done = max(done, upTo + above)
+            }
+            done -= shift
+            position += shift
+            stuck = findStuck(old, next, shift)
+            hasMoved = true
+            if done < height / 2 {
+                take(next, max(0, done), height / 2)
+                done = height / 2
+            }
+        }
+        // With a shift of 0 it's the same place, but maybe an image finished loading.
+        if position >= reach { (furthest, reach) = (next, position) }
+    }
+
+    /// Adds the rest of the lowest frame and returns the whole picture, without the scroll bar if there was one.
     func finish() -> PixelBuffer {
-        if let last, done < height { take(last, max(0, done), height) }
-        done = height
+        if let held { use(held, heldShift) }
+        let above = reach - position
+        if let furthest { take(furthest, done - above, height) }
+        done = height + above
         let result = PixelBuffer(width: width, height: max(1, slices.reduce(0) { $0 + $1.height }))
         var at = result.pixels.baseAddress!
         while !slices.isEmpty { // one at a time, because together they're as big as the result
@@ -131,10 +166,17 @@ final class Stitcher {
     // MARK: How far did it move
 
     /// How many rows the page moved up from `a` to `b`, or nil when they don't seem related.
-    private func findShift(_ a: Frame, _ b: Frame, expected: Int) -> Int? {
-        var changed = 0, unchanged = 0
+    private func findShift(_ a: Frame, _ b: Frame, guess: Int) -> Int? {
+        var changed = 0, unchanged = 0, between = 0, unchangedBetween = 0, firstRow = 0, lastRow = 0
         for i in a.hash.indices where !(a.flat[i] && b.flat[i]) {
-            if a.hash[i] != b.hash[i] { changed += 1 } else if !stuck[i] { unchanged += 1 }
+            if a.hash[i] != b.hash[i] {
+                if changed == 0 { firstRow = i / strips } else { unchangedBetween += between }
+                changed += 1
+                (lastRow, between) = (i / strips, 0)
+            } else if !stuck[i] {
+                unchanged += 1
+                if changed > 0 { between += 1 }
+            }
         }
         if changed == 0 { return 0 }
 
@@ -155,17 +197,23 @@ final class Stitcher {
         if bestMoved > 0 { return best }
 
         // Nothing moved, but something changed where it is: a spinner, a blinking caret, an image that finished loading.
-        if stayed >= 8 && stayed >= 3 * most || unchanged >= changed { return 0 }
+        // Until the page has moved once, a sticky header looks like that too. But then nearly everything below it changed.
+        let jumped = !hasMoved && Double(lastRow - firstRow) > Double(height) * 0.6 && unchangedBetween < changed
+        if !jumped && (stayed >= 8 && stayed >= 3 * most || unchanged >= changed) { return 0 }
 
-        // No landmarks, for example a table of identical rows. Try every distance and prefer the usual one.
-        for d in (1 - height)..<height where d != 0 {
-            let moved = countMoved(a, b, d).moved
-            if moved > bestMoved || moved == bestMoved && moved > 0 && abs(d - lastShift) < abs(best - lastShift) { (best, bestMoved) = (d, moved) }
+        // No landmarks, for example a table of identical rows. Try every distance. Several can fit about as well. Then the one
+        // closest to how fast the page goes wins, or at the start the shortest way down, because that's where people scroll.
+        var fits = Array(repeating: 0, count: height * 2 + 1)
+        for d in (1 - height)..<height where d != 0 { fits[d + height] = countMoved(a, b, d).moved }
+        let enough = max(1, (fits.max() ?? 0) * 9 / 10)
+        func off(_ d: Int) -> Int { guess != 0 ? abs(d - guess) : d > 0 ? d : height - d }
+        for d in (1 - height)..<height where fits[d + height] >= enough {
+            if bestMoved == 0 || off(d) < off(best) { (best, bestMoved) = (d, fits[d + height]) }
         }
         if bestMoved >= 6 && Double(bestMoved) >= Double(countMoved(a, b, best).checked) * 0.35 { return best }
 
-        if let rough = findRoughShift(a, b) { return rough }
-        return expected != 0 && isOverlapEmpty(a, b, expected) ? expected : nil
+        if let rough = findRoughShift(a, b, guess: guess) { return rough }
+        return guess != 0 && isOverlapEmpty(a, b, guess) ? guess : nil
     }
 
     private func isOverlapEmpty(_ a: Frame, _ b: Frame, _ shift: Int) -> Bool {
@@ -236,11 +284,12 @@ final class Stitcher {
     }
 
     /// For apps that redraw text slightly differently at every position: compare brightness instead of exact pixels.
-    private func findRoughShift(_ a: Frame, _ b: Frame) -> Int? {
+    private func findRoughShift(_ a: Frame, _ b: Frame, guess: Int) -> Int? {
         var bestError = Double.greatestFiniteMagnitude, sum = 0.0
         var best = 0, tried = 0
         let reach = height - max(24, height / 6)
         guard reach > 0 else { return nil }
+        var errors = Array(repeating: Double.greatestFiniteMagnitude, count: reach * 2 + 1)
         for d in -reach...reach {
             var error = 0.0
             var count = 0
@@ -254,9 +303,17 @@ final class Stitcher {
             error /= Double(count)
             sum += error
             tried += 1
+            errors[d + reach] = error
             if error < bestError { (bestError, best) = (error, d) }
         }
-        return tried > 0 && bestError < 3 && bestError * 3 < sum / Double(tried) ? best : nil
+        guard tried > 0, bestError * 3 < sum / Double(tried) else { return nil }
+        if bestError < 3 { return best }
+
+        // Some apps round the position of every line of text by itself, so no distance fits all of them. Then it has to be
+        // clearly better than any other, and about what was expected.
+        var nextBest = Double.greatestFiniteMagnitude
+        for d in -reach...reach where abs(d - best) > 3 { nextBest = min(nextBest, errors[d + reach]) }
+        return bestError < 8 && bestError * 1.4 < nextBest && abs(best - guess) < height / 4 ? best : nil
     }
 
     /// Finds the sticky header and footer: the rows at the top and bottom that didn't change although the page moved.
@@ -280,6 +337,25 @@ final class Stitcher {
         var above = 0, below = height
         while above < height / 2 && same(above) { above += 1 }
         while below > height / 2 && same(below - 1) { below -= 1 }
+
+        // Identical rows that moved by a whole number of rows look like they didn't. They're not part of an edge.
+        let move = shift * strips, count = a.hash.count
+        func stayed(_ y: Int) -> Bool {
+            for i in (y * strips)..<((y + 1) * strips) where a.hash[i] == b.hash[i] {
+                let from = i + move, to = i - move
+                if from >= 0 && from < count {
+                    if a.hash[from] != b.hash[i] { return true }
+                } else if to >= 0 && to < count && b.hash[to] != a.hash[i] {
+                    return true
+                }
+            }
+            return false
+        }
+        var lastAbove = above, firstBelow = below
+        while lastAbove > 0 && !stayed(lastAbove - 1) { lastAbove -= 1 }
+        while firstBelow < height && !stayed(firstBelow) { firstBelow += 1 }
+        if (lastAbove..<above).contains(where: hasContent) { above = lastAbove }
+        if (below..<firstBelow).contains(where: hasContent) { below = firstBelow }
         top = (0..<above).contains(where: hasContent) ? above : 0
         bottom = (below..<height).contains(where: hasContent) ? below : height
     }
