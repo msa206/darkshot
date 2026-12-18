@@ -49,7 +49,10 @@ enum Stabilizer {
     /// A weighted average of each point's neighbors. The line goes on mirrored past its ends, which keeps them in place.
     private static func average(_ points: [CGPoint], sigma: CGFloat) -> [CGPoint] {
         let last = points.count - 1, reach = min(Int((3 * sigma).rounded(.up)), last)
-        let weights: [CGFloat] = (0...reach).map { i in exp(-0.5 * CGFloat(i * i) / (sigma * sigma)) }
+        let weights = (0...reach).map { i -> CGFloat in
+            let distance = CGFloat(i) / sigma
+            return exp(-distance * distance / 2)
+        }
         let total: CGFloat = 2 * weights.reduce(0, +) - weights[0]
 
         func at(_ i: Int) -> CGPoint {

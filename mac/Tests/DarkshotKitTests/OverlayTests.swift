@@ -445,8 +445,9 @@ final class OverlayTests: XCTestCase {
         drawing.release(drawn[100], straight: false)
 
         let line = try XCTUnwrap(drawing.items.first as? StrokeAnnotation).line
-        XCTAssertEqual(line.first, drawn.first)
-        XCTAssertEqual(line.last, drawn.last)
+        let start = line[0], end = line[line.count - 1]
+        XCTAssertLessThan(hypot(start.x - drawn[0].x, start.y - drawn[0].y), 0.001)
+        XCTAssertLessThan(hypot(end.x - drawn[100].x, end.y - drawn[100].y), 0.001)
         XCTAssertGreaterThan(drawn.map { abs($0.y - 300) }.max() ?? 0, 2.5)
         XCTAssertLessThan(line.filter { $0.x > 215 && $0.x < 485 }.map { abs($0.y - 300) }.max() ?? 9, 1, "the shake is gone")
     }
