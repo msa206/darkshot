@@ -236,12 +236,21 @@ public class StitcherTests
     }
 
     [TestMethod]
-    public void A_table_with_identical_rows_scrolled_by_hand()
+    [DataRow(8)]
+    [DataRow(10)]
+    [DataRow(15)]
+    [DataRow(25)]
+    public void A_table_with_identical_rows_scrolled_by_hand(int step)
     {
         var page = new FakePage { Page = FakePage.Table(3000, numbered: false) };
         var stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
-        for (int at = 0; at <= page.MaxScroll; at += 10) stitcher.Add(page.Frame(at), settled: false);
-        AssertIsWholePage(page, stitcher.Finish(), "hand-table");
+        foreach (int at in Steps(page, step)) stitcher.Add(page.Frame(at), settled: false);
+        AssertIsWholePage(page, stitcher.Finish(), $"hand-table-{step}");
+
+        page = new FakePage { Page = FakePage.Table(3000, numbered: false), Header = 64, Footer = 54 };
+        stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+        foreach (int at in Steps(page, step)) stitcher.Add(page.Frame(at), settled: false);
+        AssertIsWholePage(page, stitcher.Finish(), $"hand-table-header-{step}");
     }
 
     [TestMethod]

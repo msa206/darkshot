@@ -29,7 +29,7 @@ public sealed class EditorWindow : Window
         _picture = picture;
         Title = $"Scrolling capture, {picture.Width} × {picture.Height}";
         Background = Theme.Brush(0x12, 0x13, 0x15);
-        (MinWidth, MinHeight) = (720, 360);
+        (MinWidth, MinHeight) = (900, 360); // room for the toolbar with the stamps open
         FontFamily = Theme.Font;
         Foreground = Theme.Text;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -109,7 +109,7 @@ public sealed class EditorWindow : Window
         Native.SetFlag(new WindowInteropHelper(this).Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, true);
         var monitor = MonitorInfo.UnderCursor();
         double w = monitor.WorkArea.Width / monitor.Scale, h = monitor.WorkArea.Height / monitor.Scale;
-        Width = Math.Clamp(_picture.Width / monitor.Scale + 60, Math.Min(760, w), w * 0.9);
+        Width = Math.Clamp(_picture.Width / monitor.Scale + 60, Math.Min(900, w), w * 0.9);
         Height = h * 0.88;
     }
 

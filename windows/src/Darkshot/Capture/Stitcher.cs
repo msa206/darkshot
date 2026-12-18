@@ -221,13 +221,14 @@ public sealed class Stitcher
         bool jumped = !HasMoved && lastRow - firstRow > _height * 0.6 && unchangedBetween < changed;
         if (!jumped && (stayed >= 8 && stayed >= 3 * most || unchanged >= changed)) return 0;
 
-        // No landmarks, for example a table of identical rows. Try every distance. Several can fit about as well, so once
-        // it's known how fast the page goes, the one closest to that wins.
+        // No landmarks, for example a table of identical rows. Try every distance. Several can fit about as well. Then the one
+        // closest to how fast the page goes wins, or at the start the shortest way down, because that's where people scroll.
         var fits = new int[_height * 2 + 1];
         for (int d = 1 - _height; d < _height; d++) if (d != 0) fits[d + _height] = CountMoved(a, b, d).Moved;
-        int enough = Math.Max(1, guess == 0 ? fits.Max() : fits.Max() * 9 / 10);
+        int enough = Math.Max(1, fits.Max() * 9 / 10);
+        int Off(int d) => guess != 0 ? Math.Abs(d - guess) : d > 0 ? d : _height - d;
         for (int d = 1 - _height; d < _height; d++)
-            if (fits[d + _height] >= enough && (bestMoved == 0 || Math.Abs(d - guess) < Math.Abs(best - guess))) (best, bestMoved) = (d, fits[d + _height]);
+            if (fits[d + _height] >= enough && (bestMoved == 0 || Off(d) < Off(best))) (best, bestMoved) = (d, fits[d + _height]);
         if (bestMoved >= 6 && bestMoved >= CountMoved(a, b, best).Checked * 0.35) return best;
 
         return FindRoughShift(a, b, guess) ?? (guess != 0 && IsOverlapEmpty(a, b, guess) ? guess : null);
@@ -370,6 +371,18 @@ public sealed class Stitcher
         int top = 0, bottom = _height;
         while (top < _height / 2 && Same(top)) top++;
         while (bottom > _height / 2 && Same(bottom - 1)) bottom--;
+
+        // Identical rows that moved by a whole number of rows look like they didn't. They're not part of an edge.
+        bool Stayed(int y) => Enumerable.Range(y * _strips, _strips).Any(i =>
+        {
+            int from = i + shift * _strips, to = i - shift * _strips;
+            return a.Hash[i] == b.Hash[i] && (from >= 0 && from < a.Hash.Length ? a.Hash[from] != b.Hash[i] : to >= 0 && to < a.Hash.Length && b.Hash[to] != a.Hash[i]);
+        });
+        int lastAbove = top, firstBelow = bottom;
+        while (lastAbove > 0 && !Stayed(lastAbove - 1)) lastAbove--;
+        while (firstBelow < _height && !Stayed(firstBelow)) firstBelow++;
+        if (Enumerable.Range(lastAbove, top - lastAbove).Any(HasContent)) top = lastAbove;
+        if (Enumerable.Range(bottom, firstBelow - bottom).Any(HasContent)) bottom = firstBelow;
         _top = Enumerable.Range(0, top).Any(HasContent) ? top : 0;
         _bottom = Enumerable.Range(bottom, _height - bottom).Any(HasContent) ? bottom : _height;
     }
