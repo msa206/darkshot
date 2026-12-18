@@ -184,6 +184,114 @@ public class StitcherTests
     }
 
     [TestMethod]
+    public void Going_back_up_at_the_end_keeps_the_bottom()
+    {
+        var page = new FakePage { Page = FakePage.Article(4000, 17), Header = 60, Footer = 54, ScrollBar = true };
+        AssertIsWholePage(page, Stitch(page, [.. Steps(page, 270), page.MaxScroll - 200, page.MaxScroll - 700, page.MaxScroll - 1100]), "back-up");
+
+        // The same in small steps, with the turn where no frame would have been used yet.
+        var stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+        foreach (int at in Steps(page, 30).Concat(Enumerable.Range(1, 30).Select(i => page.MaxScroll - i * 20))) stitcher.Add(page.Frame(at), settled: false);
+        AssertIsWholePage(page, stitcher.Finish(), "back-up-slowly");
+    }
+
+    [TestMethod]
+    public void Only_going_up_adds_nothing()
+    {
+        var page = new FakePage { Page = FakePage.Article(4000, 18) };
+        Assert.AreEqual(FakePage.View, Stitch(page, [1500, 1400, 1000, 800]).Height);
+    }
+
+    /// <summary>Scrolls like a person does: in bursts that speed up and slow down, now and then a bit back up.</summary>
+    private static IEnumerable<(int Scroll, bool Settled)> ByHand(FakePage page, int seed, int fastest)
+    {
+        var random = new Random(seed);
+        yield return (0, true);
+        for (double at = 0; at < page.MaxScroll;)
+        {
+            double to = Math.Clamp(at + (random.Next(5) == 0 ? -random.Next(40, 300) : random.Next(60, 900)), 0, page.MaxScroll);
+            while (Math.Abs(to - at) >= 1)
+            {
+                at += Math.Clamp((to - at) * 0.3, -fastest, fastest);
+                yield return ((int)at, false);
+            }
+            at = to;
+            yield return ((int)at, false);
+            yield return ((int)at, true);
+        }
+    }
+
+    [TestMethod]
+    [DataRow(40)]
+    [DataRow(380)]
+    public void Scrolled_by_hand(int fastest)
+    {
+        foreach (int seed in Enumerable.Range(60, 6))
+        {
+            var page = new FakePage { Page = FakePage.Article(5000, seed, dark: seed % 2 == 0), Header = 64, Footer = 54, Bubble = true, ScrollBar = true };
+            var stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+            foreach (var (scroll, settled) in ByHand(page, seed, fastest)) Assert.AreNotEqual(Stitcher.Step.Lost, stitcher.Add(page.Frame(scroll), settled: settled), $"{seed} at {scroll}");
+            AssertIsWholePage(page, stitcher.Finish(), $"hand-{fastest}-{seed}");
+        }
+    }
+
+    [TestMethod]
+    public void A_table_with_identical_rows_scrolled_by_hand()
+    {
+        var page = new FakePage { Page = FakePage.Table(3000, numbered: false) };
+        var stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+        for (int at = 0; at <= page.MaxScroll; at += 10) stitcher.Add(page.Frame(at), settled: false);
+        AssertIsWholePage(page, stitcher.Finish(), "hand-table");
+    }
+
+    [TestMethod]
+    public void Too_fast_is_noticed_and_scrolling_back_up_fixes_it()
+    {
+        var page = new FakePage { Page = FakePage.Article(5000, 19), Header = 64, ScrollBar = true };
+        var stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+        foreach (int at in new[] { 0, 100, 200 }) stitcher.Add(page.Frame(at), settled: false);
+        Assert.AreEqual(Stitcher.Step.Lost, stitcher.Add(page.Frame(1500), settled: false));
+        Assert.AreEqual(Stitcher.Step.Lost, stitcher.Add(page.Frame(1200)));
+        Assert.AreEqual(Stitcher.Step.Moved, stitcher.Add(page.Frame(600), settled: false));
+        foreach (int at in Steps(page, 270).Where(s => s > 600)) Assert.AreEqual(Stitcher.Step.Moved, stitcher.Add(page.Frame(at), settled: false));
+        AssertIsWholePage(page, stitcher.Finish(), "too-fast");
+
+        stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+        stitcher.Add(page.Frame(0));
+        Assert.AreEqual(Stitcher.Step.Lost, stitcher.Add(page.Frame(1500)), "with a header, right away");
+    }
+
+    private static ScrollCapture.Outcome Capture(Func<int, PixelBuffer> frame, int frames, List<(int Height, bool Lost)>? said = null)
+    {
+        var done = new CancellationTokenSource();
+        int taken = 0;
+        var capture = new ScrollCapture(new(0, 0, FakePage.Width, FakePage.View), 1, () =>
+        {
+            if (taken == frames) done.Cancel();
+            return frame(Math.Max(0, taken++ - 3)); // the first few are for the page to settle
+        });
+        capture.Progress += (height, lost) => said?.Add((height, lost));
+        return capture.RunAsync(done.Token).GetAwaiter().GetResult();
+    }
+
+    [TestMethod]
+    public void A_capture_from_start_to_done()
+    {
+        var page = new FakePage { Page = FakePage.Article(4000, 23), Header = 64, ScrollBar = true };
+        var said = new List<(int Height, bool Lost)>();
+        var outcome = Capture(i => page.Frame(Math.Min(i * 60, page.MaxScroll)), 70, said);
+        Assert.IsNull(outcome.Note);
+        AssertIsWholePage(page, outcome.Picture!, "capture");
+        Assert.AreEqual((page.Page.Height, false), said[^1]);
+
+        Assert.AreEqual(new ScrollCapture.Outcome(null, null), Capture(_ => page.Frame(0), 10), "nothing scrolled");
+
+        outcome = Capture(i => page.Frame(i < 20 ? i * 30 : 2800), 60);
+        Assert.AreEqual(19 * 30 + FakePage.View, outcome.Picture!.Height, "up to where it went too fast");
+        StringAssert.Contains(outcome.Note, "The end is missing");
+    }
+
+    [TestMethod]
     public void Highlighted_row_under_the_mouse_stays_out_of_the_picture()
     {
         var page = new FakePage { Page = FakePage.Article(5000, 8), Hover = true };
@@ -273,6 +381,22 @@ public class StitcherTests
             Assert.AreEqual(Stitcher.Step.Moved, stitcher.Add(new FakePage { Page = i % 2 == 0 ? exact : soft }.Frame(i * 260)), $"step {i}");
             Assert.AreEqual(260, stitcher.LastShift, 1.0, $"step {i}");
         }
+    }
+
+    [TestMethod]
+    public void Lines_that_round_their_position_one_by_one()
+    {
+        // Half of the lines end up a pixel lower at every other position, like in apps that scroll by parts of a pixel.
+        PixelBuffer Lines(double nudge) => Ui.Run(() => Fake.Draw(FakePage.Width, 3000, dc =>
+        {
+            var random = new Random(4);
+            for (int i = 0; i < 120; i++) dc.DrawText(Fake.Text(Fake.Sentence(random, 9), 15, Colors.Black), new(240, 40 + i * 24 + (i % 3 == 0 ? 0 : nudge)));
+        }));
+        FakePage even = new() { Page = Lines(0) }, odd = new() { Page = Lines(0.5) };
+        var stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+        for (int i = 0, at = 0; at < even.MaxScroll; i++, at += i % 40 < 20 ? 20 : 3)
+            Assert.AreNotEqual(Stitcher.Step.Lost, stitcher.Add((i % 2 == 0 ? even : odd).Frame(at), settled: false), $"at {at}");
+        Assert.AreEqual(3000, stitcher.Finish().Height, 24);
     }
 
     [TestMethod]

@@ -19,6 +19,16 @@ public sealed class Stitcher
     private readonly List<uint[]> _slices = [];
     private Frame? _last;
 
+    /// <summary>The frame after <see cref="_last"/>, until the page has moved far enough to use it, and how far that is.</summary>
+    private Frame? _held;
+    private int _heldShift;
+
+    /// <summary>The lowest frame so far. The result ends with its bottom half, also when the page went back up since.</summary>
+    private Frame? _furthest;
+
+    /// <summary>How far down the page the last and the lowest frame are, counted from the first.</summary>
+    private int _position, _reach;
+
     /// <summary>Cells that stayed put the last time the page moved: headers, sidebars, chat bubbles.</summary>
     private bool[] _stuck;
 
@@ -43,64 +53,89 @@ public sealed class Stitcher
         _offbeat = new int[width - _usableWidth];
     }
 
-    /// <summary>Rows collected so far, counting the part of the last frame that will be added at the end.</summary>
-    public int Height { get; private set; }
+    /// <summary>How tall the result would be now.</summary>
+    public int Height => Math.Max(_reach, _position + _heldShift) + _height;
 
-    /// <summary>How far the page moved between the last two frames.</summary>
+    /// <summary>How far the page moved the last time it did.</summary>
     public int LastShift { get; private set; }
 
     public bool HasMoved { get; private set; }
 
-    /// <param name="expected">How far the page should have moved, if known. Only used when the two frames share nothing but empty space.</param>
-    public Step Add(PixelBuffer picture, int expected = 0)
+    /// <param name="expected">How far the page should have moved, if known. Only used when the frames themselves can't tell.</param>
+    /// <param name="settled">False while the page is still moving. Rows are then only taken when waiting longer would lose them.</param>
+    /// <returns>What the page did since the previous frame. After Lost, going back to a place it has seen picks it up again.</returns>
+    public Step Add(PixelBuffer picture, int expected = 0, bool settled = true)
     {
         var next = new Frame(picture, _strips, _usableWidth);
         if (_last == null)
         {
-            _last = next;
+            _last = _furthest = next;
             _done = _height / 2;
             Take(next, 0, _done);
             return Step.Still;
         }
 
-        if (FindShift(_last, next, expected) is not { } shift) return Step.Lost;
-        if (shift == 0)
-        {
-            _last = next; // same place, but maybe an image finished loading
-            return Step.Still;
-        }
+        // Compare with the frame just before it. In a table of identical rows, only that tells which way the page went.
+        if (FindShift(_held ?? _last, next, expected != 0 ? expected : LastShift) is not { } moved) return Step.Lost;
+        if (moved != 0) LastShift = moved;
+        // Use the one before while it's still in reach, and when it's the lowest point before going back up.
+        bool turned = moved < 0 && _position + _heldShift > _reach;
+        if (_held != null && (turned || Math.Abs(_heldShift + moved) > _height * 0.6)) Use(_held, _heldShift);
 
-        // Everything up to _done is in the result already. In the new frame that spot is `shift` rows higher.
-        // If that puts it behind a sticky header, take the hidden rows from the old frame first.
-        FindEdges(_last, next, shift);
-        WatchScrollBar(_last.Picture, next.Picture, shift);
-        int shadow = _top > 0 ? (int)(12 * _scale) : 0; // a sticky header often casts one on the page below it
-        int hidden = _top + shadow - (_done - shift);
-        if (hidden > 0 && _done < _height)
+        // The first move is always used, because it shows what doesn't move along.
+        int shift = _heldShift + moved;
+        bool use = shift == 0 || !HasMoved || Math.Abs(shift) >= _height * (settled ? 0.1 : 0.3);
+        if (use)
         {
-            int upTo = Math.Min(_done + hidden, _height);
-            Take(_last, _done, upTo);
-            _done = upTo;
+            // Pages can move by half a pixel. Comparing directly keeps that from adding up.
+            if (_held != null && shift != 0 && FindShift(_last, next, shift) is { } direct && Math.Abs(direct - shift) <= 3) shift = direct;
+            Use(next, shift);
         }
-        _done -= shift;
-        _stuck = FindStuck(_last, next, shift);
-        _last = next;
-        if (_done < _height / 2)
-        {
-            Take(next, Math.Max(0, _done), _height / 2);
-            _done = _height / 2;
-        }
-        (LastShift, HasMoved) = (shift, true);
-        Height = _slices.Sum(s => s.Length / _width) + Math.Max(0, _height - _done);
-        return Step.Moved;
+        else (_held, _heldShift) = (next, shift);
+        return moved == 0 ? Step.Still : Step.Moved;
     }
 
-    /// <summary>Adds the rest of the last frame and returns the whole picture, without the scroll bar if there was one.</summary>
+    /// <summary>Takes the rows that <paramref name="next"/> adds to the result, and continues from there.</summary>
+    private void Use(Frame next, int shift)
+    {
+        Frame last = _last!;
+        (_last, _held, _heldShift) = (next, null, 0);
+        if (shift != 0)
+        {
+            // Everything up to _done is in the result already. In the new frame that spot is `shift` rows higher.
+            // If that puts it behind a sticky header, take the hidden rows from the lowest frame first.
+            FindEdges(last, next, shift);
+            WatchScrollBar(last.Picture, next.Picture, shift);
+            int shadow = _top > 0 ? (int)(12 * _scale) : 0; // a sticky header often casts one on the page below it
+            int hidden = _top + shadow - (_done - shift);
+            if (hidden > 0)
+            {
+                int above = _reach - _position, upTo = Math.Min(_done - above + hidden, _height);
+                Take(_furthest!, _done - above, upTo);
+                _done = Math.Max(_done, upTo + above);
+            }
+            _done -= shift;
+            _position += shift;
+            _stuck = FindStuck(last, next, shift);
+            HasMoved = true;
+            if (_done < _height / 2)
+            {
+                Take(next, Math.Max(0, _done), _height / 2);
+                _done = _height / 2;
+            }
+        }
+        // With a shift of 0 it's the same place, but maybe an image finished loading.
+        if (_position >= _reach) (_furthest, _reach) = (next, _position);
+    }
+
+    /// <summary>Adds the rest of the lowest frame and returns the whole picture, without the scroll bar if there was one.</summary>
     public PixelBuffer Finish()
     {
-        if (_last == null) throw new InvalidOperationException("No frames were added.");
-        if (_done < _height) Take(_last, Math.Max(0, _done), _height);
-        _done = _height;
+        if (_held != null) Use(_held, _heldShift);
+        if (_furthest == null) throw new InvalidOperationException("No frames were added.");
+        int above = _reach - _position;
+        Take(_furthest, _done - above, _height);
+        _done = _height + above;
         var result = new PixelBuffer(_width, _slices.Sum(s => s.Length / _width));
         int at = 0;
         foreach (uint[] slice in _slices)
@@ -151,14 +186,19 @@ public sealed class Stitcher
     }
 
     /// <summary>How many rows the page moved up from <paramref name="a"/> to <paramref name="b"/>, or null when they don't seem related.</summary>
-    private int? FindShift(Frame a, Frame b, int expected)
+    private int? FindShift(Frame a, Frame b, int guess)
     {
-        int changed = 0, unchanged = 0;
+        int changed = 0, unchanged = 0, between = 0, unchangedBetween = 0, firstRow = 0, lastRow = 0;
         for (int i = 0; i < a.Hash.Length; i++)
         {
             if (a.Flat[i] && b.Flat[i]) continue;
-            if (a.Hash[i] != b.Hash[i]) changed++;
-            else if (!_stuck[i]) unchanged++;
+            if (a.Hash[i] != b.Hash[i])
+            {
+                if (changed++ == 0) firstRow = i / _strips;
+                else unchangedBetween += between;
+                (lastRow, between) = (i / _strips, 0);
+            }
+            else if (!_stuck[i]) { unchanged++; if (changed > 0) between++; }
         }
         if (changed == 0) return 0;
 
@@ -177,18 +217,20 @@ public sealed class Stitcher
         if (bestMoved > 0) return best;
 
         // Nothing moved, but something changed where it is: a spinner, a blinking caret, an image that finished loading.
-        if (stayed >= 8 && stayed >= 3 * most || unchanged >= changed) return 0;
+        // Until the page has moved once, a sticky header looks like that too. But then nearly everything below it changed.
+        bool jumped = !HasMoved && lastRow - firstRow > _height * 0.6 && unchangedBetween < changed;
+        if (!jumped && (stayed >= 8 && stayed >= 3 * most || unchanged >= changed)) return 0;
 
-        // No landmarks, for example a table of identical rows. Try every distance and prefer the usual one.
+        // No landmarks, for example a table of identical rows. Try every distance. Several can fit about as well, so once
+        // it's known how fast the page goes, the one closest to that wins.
+        var fits = new int[_height * 2 + 1];
+        for (int d = 1 - _height; d < _height; d++) if (d != 0) fits[d + _height] = CountMoved(a, b, d).Moved;
+        int enough = Math.Max(1, guess == 0 ? fits.Max() : fits.Max() * 9 / 10);
         for (int d = 1 - _height; d < _height; d++)
-        {
-            if (d == 0) continue;
-            int moved = CountMoved(a, b, d).Moved;
-            if (moved > bestMoved || moved == bestMoved && moved > 0 && Math.Abs(d - LastShift) < Math.Abs(best - LastShift)) (best, bestMoved) = (d, moved);
-        }
+            if (fits[d + _height] >= enough && (bestMoved == 0 || Math.Abs(d - guess) < Math.Abs(best - guess))) (best, bestMoved) = (d, fits[d + _height]);
         if (bestMoved >= 6 && bestMoved >= CountMoved(a, b, best).Checked * 0.35) return best;
 
-        return FindRoughShift(a, b) ?? (expected != 0 && IsOverlapEmpty(a, b, expected) ? expected : null);
+        return FindRoughShift(a, b, guess) ?? (guess != 0 && IsOverlapEmpty(a, b, guess) ? guess : null);
     }
 
     private bool IsOverlapEmpty(Frame a, Frame b, int shift)
@@ -274,10 +316,12 @@ public sealed class Stitcher
     }
 
     /// <summary>For apps that redraw text slightly differently at every position: compare brightness instead of exact pixels.</summary>
-    private int? FindRoughShift(Frame a, Frame b)
+    private int? FindRoughShift(Frame a, Frame b, int guess)
     {
         double bestError = double.MaxValue, sum = 0;
         int best = 0, tried = 0, reach = _height - Math.Max(24, _height / 6);
+        var errors = new double[reach * 2 + 1];
+        Array.Fill(errors, double.MaxValue);
         for (int d = -reach; d <= reach; d++)
         {
             double error = 0;
@@ -294,9 +338,16 @@ public sealed class Stitcher
             error /= count;
             sum += error;
             tried++;
+            errors[d + reach] = error;
             if (error < bestError) (bestError, best) = (error, d);
         }
-        return tried > 0 && bestError < 3 && bestError * 3 < sum / tried ? best : null;
+        if (tried == 0 || bestError * 3 >= sum / tried) return null;
+        if (bestError < 3) return best;
+
+        // Some apps round the position of every line of text by itself, so no distance fits all of them. Then it has to be
+        // clearly better than any other, and about what was expected.
+        double nextBest = Enumerable.Range(-reach, errors.Length).Where(d => Math.Abs(d - best) > 3).Min(d => errors[d + reach]);
+        return bestError < 8 && bestError * 1.4 < nextBest && Math.Abs(best - guess) < _height / 4 ? best : null;
     }
 
     /// <summary>Finds the sticky header and footer: the rows at the top and bottom that didn't change although the page moved.</summary>

@@ -83,16 +83,9 @@ internal static class Native
     // ---- Mouse and keyboard ----
 
     public const uint MOD_NOREPEAT = 0x4000;
-    public const uint INPUT_MOUSE = 0, MOUSEEVENTF_WHEEL = 0x0800;
     public const int WH_KEYBOARD_LL = 13;
-    public const byte VK_ESCAPE = 0x1B;
+    public const byte VK_ESCAPE = 0x1B, VK_RETURN = 0x0D;
     public const uint KEYEVENTF_KEYUP = 2;
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct MOUSEINPUT { public int dx, dy, mouseData; public uint dwFlags, time; public IntPtr dwExtraInfo; }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct INPUT { public uint type; public MOUSEINPUT mi; }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct KBDLLHOOKSTRUCT { public uint vkCode, scanCode, flags, time; public IntPtr dwExtraInfo; }
@@ -101,7 +94,6 @@ internal static class Native
 
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-    [DllImport("user32.dll", SetLastError = true)] public static extern uint SendInput(uint count, INPUT[] inputs, int size);
     [DllImport("user32.dll", SetLastError = true)] public static extern bool RegisterHotKey(IntPtr hwnd, int id, uint modifiers, uint vk);
     [DllImport("user32.dll")] public static extern bool UnregisterHotKey(IntPtr hwnd, int id);
     [DllImport("user32.dll", SetLastError = true)] public static extern IntPtr SetWindowsHookEx(int id, HookProc proc, IntPtr module, uint thread);

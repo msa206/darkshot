@@ -93,19 +93,27 @@ public sealed class Toast : FloatingWindow
     }
 }
 
-/// <summary>Shown during a scrolling capture: a frame around the area, and a pill with the height so far and Stop.</summary>
+/// <summary>Shown during a scrolling capture: a frame around the area, and a pill that says what to do and how tall the picture is.</summary>
 public sealed class ScrollHud
 {
+    private const string Start = "Scroll down inside the frame";
     private readonly Frame _frame;
     private readonly Pill _pill;
+    private readonly int _startHeight;
 
-    public ScrollHud(PxRect area, MonitorInfo monitor, Action stop)
+    public ScrollHud(PxRect area, MonitorInfo monitor, Action done)
     {
+        _startHeight = area.Height;
         _frame = new Frame(area);
-        _pill = new Pill(area, monitor, stop);
+        _pill = new Pill(area, monitor, done);
     }
 
-    public void Update(int height) => _pill.Text.Text = $"{height:N0} px";
+    /// <param name="lost">The page went by too fast to follow.</param>
+    public void Update(int height, bool lost)
+    {
+        _pill.Say(lost ? "Too fast. Scroll back up a little" : height <= _startHeight ? Start : $"Keep scrolling. {height:N0} px so far", lost);
+        _frame.Warn(lost);
+    }
 
     public void Close()
     {
@@ -115,13 +123,16 @@ public sealed class ScrollHud
 
     private sealed class Pill : FloatingWindow
     {
-        public readonly TextBlock Text = new() { Text = "Scrolling", Foreground = Theme.Muted, VerticalAlignment = VerticalAlignment.Center, MinWidth = 70, Margin = new(10, 0, 8, 1) };
+        // As wide as the longest message, so the button stays where it is.
+        private readonly TextBlock _text = new() { Text = Start, VerticalAlignment = VerticalAlignment.Center, Width = 225, Margin = new(10, 0, 8, 1) };
 
-        public Pill(PxRect area, MonitorInfo monitor, Action stop)
+        public void Say(string text, bool warning) => (_text.Text, _text.Foreground) = (text, warning ? Theme.Warning : Theme.Text);
+
+        public Pill(PxRect area, MonitorInfo monitor, Action done)
         {
-            var button = new Button { Content = "Stop (Esc)", Focusable = false };
-            button.Click += (_, _) => stop();
-            Content = new FloatingPanel { Margin = new(14), Padding = new(6), Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { Text, button } } };
+            var button = new Button { Content = "Done (Enter)", Focusable = false };
+            button.Click += (_, _) => done();
+            Content = new FloatingPanel { Margin = new(14), Padding = new(6), Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { _text, button } } };
             ShowOn(monitor, size =>
             {
                 double x = area.X + (area.Width - size.Width) / 2, y = area.Bottom;
@@ -135,17 +146,19 @@ public sealed class ScrollHud
     private sealed class Frame : FloatingWindow
     {
         private const int Thickness = 3;
+        private readonly Border _border = new() { BorderBrush = Theme.Accent, CornerRadius = new(2) };
+
+        public void Warn(bool on) => _border.BorderBrush = on ? Theme.Warning : Theme.Accent;
 
         public Frame(PxRect area)
         {
             SizeToContent = SizeToContent.Manual;
             IsHitTestVisible = false;
-            var border = new Border { BorderBrush = Theme.Accent, CornerRadius = new(2) };
-            Content = border;
+            Content = _border;
             Show();
             Native.AddExStyle(Handle, Native.WS_EX_TRANSPARENT); // clicks and scrolling go through it
             Native.SetWindowPos(Handle, Native.HWND_TOPMOST, area.X - Thickness, area.Y - Thickness, area.Width + Thickness * 2, area.Height + Thickness * 2, Native.SWP_NOACTIVATE);
-            border.BorderThickness = new(Thickness / VisualTreeHelper.GetDpi(this).DpiScaleX);
+            _border.BorderThickness = new(Thickness / VisualTreeHelper.GetDpi(this).DpiScaleX);
         }
     }
 }

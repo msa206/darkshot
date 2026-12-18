@@ -23,7 +23,7 @@ All of these can be changed in Settings.
 | `Ctrl S` / `⌘ S` | Save |
 | `Ctrl Shift C` / `⇧ ⌘ C` | Save and copy the file path |
 | `G` | Copy the text in the selection |
-| `S` | Scrolling capture. `Esc` stops it early and keeps what it has |
+| `S` | Scrolling capture. You scroll down, Darkshot joins what goes by into one tall picture. `Enter` when you're done |
 | `Ctrl A` / `⌘ A` | Select the whole screen. On Windows, again for all screens |
 | `C` | Color picker, with the pixels around the mouse zoomed in. `C` again goes back |
 | `M` | Switch to the ruler |

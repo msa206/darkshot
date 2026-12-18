@@ -37,7 +37,7 @@ public sealed class Capturer(Settings settings)
         }
     }
 
-    /// <summary>Esc during a scrolling capture, when no window of ours has the keyboard.</summary>
+    /// <summary>Enter or Esc during a scrolling capture, when no window of ours has the keyboard.</summary>
     public void StopScrolling() => _scrolling?.Cancel();
 
     public bool IsScrolling => _scrolling != null;
@@ -136,6 +136,7 @@ public sealed class Capturer(Settings settings)
         var desktopArea = area.Offset(shot.Origin.X, shot.Origin.Y);
         var monitor = MonitorInfo.All().MaxBy(m => { var i = m.Bounds.Intersect(desktopArea); return (long)i.Width * i.Height; })!;
 
+        PointInto(desktopArea);
         _scrolling = new CancellationTokenSource();
         ScrollingChanged?.Invoke();
         var hud = new ScrollHud(desktopArea, monitor, StopScrolling);
@@ -143,7 +144,7 @@ public sealed class Capturer(Settings settings)
         try
         {
             var capture = new ScrollCapture(desktopArea, monitor.Scale);
-            capture.Progress += height => overlay.Dispatcher.BeginInvoke(() => hud.Update(height));
+            capture.Progress += (height, lost) => overlay.Dispatcher.BeginInvoke(() => hud.Update(height, lost));
             outcome = await capture.RunAsync(_scrolling.Token);
         }
         finally
@@ -158,7 +159,7 @@ public sealed class Capturer(Settings settings)
         {
             overlay.Show(); // back to where it was, drawings included
             overlay.TakeFocus();
-            Toast.Show(outcome.Note == null ? "Nothing scrolled there" : "Couldn't follow the page", outcome.Note ?? "Select just the part of the window that scrolls, then try again.", problem: true);
+            Toast.Show(outcome.Note == null ? "Nothing scrolled there" : "Couldn't follow the page", outcome.Note ?? "Press S, scroll down inside the frame, then press Enter.", problem: true);
             return;
         }
 
@@ -173,6 +174,18 @@ public sealed class Capturer(Settings settings)
         editor.Show();
         editor.Activate();
         if (outcome.Note != null) Toast.Show("Scrolling capture", outcome.Note, problem: true);
+    }
+
+    /// <summary>
+    /// Gets the window under the area ready to be scrolled. The mouse has to be over it for the wheel to work. It goes a bit
+    /// below the middle, because rows are taken from above it: what's highlighted under the mouse stays out of the picture.
+    /// </summary>
+    private static void PointInto(PxRect area)
+    {
+        var spot = new Native.POINT { X = area.X + area.Width / 2, Y = area.Y + (int)(area.Height * 0.62) };
+        Native.GetCursorPos(out var mouse);
+        if (!area.Contains(new(mouse.X, mouse.Y)) || mouse.Y < area.Y + area.Height * 0.55) Native.SetCursorPos(spot.X, spot.Y);
+        Native.SetForegroundWindow(Native.GetAncestor(Native.WindowFromPoint(spot), Native.GA_ROOT));
     }
 
     private void CloseOverlay()

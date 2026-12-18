@@ -10,7 +10,7 @@ namespace Darkshot;
 public partial class App : Application
 {
     private const string HostTitle = "DarkshotHost";
-    private const int CommandMessage = Native.WM_APP + 2, EscHotkeyId = 1000;
+    private const int CommandMessage = Native.WM_APP + 2, EscHotkeyId = 1000, EnterHotkeyId = 1001;
 
     /// <summary>What a second "Darkshot.exe --something" asks the running one to do. The order is the message number.</summary>
     private static readonly string[] Commands = ["--settings", "--screenshot", "--text", "--color", "--ruler", "--quit"];
@@ -82,8 +82,9 @@ public partial class App : Application
         _capturer = new Capturer(_settings);
         _capturer.ScrollingChanged += () =>
         {
-            if (_capturer.IsScrolling) Native.RegisterHotKey(_host.Handle, EscHotkeyId, 0, Native.VK_ESCAPE);
-            else Native.UnregisterHotKey(_host.Handle, EscHotkeyId);
+            foreach (var (id, key) in new[] { (EscHotkeyId, Native.VK_ESCAPE), (EnterHotkeyId, Native.VK_RETURN) })
+                if (_capturer.IsScrolling) Native.RegisterHotKey(_host.Handle, id, 0, key);
+                else Native.UnregisterHotKey(_host.Handle, id);
         };
         _hotkeys = new HotkeyManager(_host);
         _hotkeys.Changed += () => _settingsWindow?.RefreshHotkeys();
@@ -114,7 +115,7 @@ public partial class App : Application
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
     {
         if (msg == CommandMessage) { Run((int)w); handled = true; }
-        if (msg == Native.WM_HOTKEY && (int)w == EscHotkeyId) { _capturer?.StopScrolling(); handled = true; }
+        if (msg == Native.WM_HOTKEY && (int)w is EscHotkeyId or EnterHotkeyId) { _capturer?.StopScrolling(); handled = true; }
         return 0;
     }
 

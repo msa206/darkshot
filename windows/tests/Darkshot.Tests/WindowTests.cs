@@ -96,7 +96,7 @@ public class WindowTests
         {
             Toast.ForTest("Copied and saved", "880 × 620, 2026-12-16_14-03-22.png"), Toast.ForTest("Text copied", "Order 1042 ships on Monday, December 21 Total: $38.50 with free returns Questions? Write to help@example.com"),
             Toast.ForTest("#2F6FEB copied", swatch: Color.FromRgb(0x2F, 0x6F, 0xEB)), Toast.ForTest("No text found there"),
-            Toast.ForTest("Nothing scrolled there", "Select just the part of the window that scrolls, then try again.", problem: true),
+            Toast.ForTest("Nothing scrolled there", "Press S, scroll down inside the frame, then press Enter.", problem: true),
         })
         {
             var content = (FrameworkElement)toast.Content;
