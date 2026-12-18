@@ -83,7 +83,12 @@ public sealed class OverlayView : Canvas
 
         _actions.Chosen += Choose;
         _tools.PaletteToggled += () => TogglePalette();
-        _annotations.Changed += () => { _palette.Show(_annotations.Color, _annotations.Size); UpdateCursor(); };
+        _annotations.Changed += () =>
+        {
+            _palette.Show(_annotations.Color, _annotations.Size);
+            if (_tools.Visibility == Visibility.Visible) PlaceStrips(); // the stamps make the toolbar longer
+            UpdateCursor();
+        };
         _annotations.TextClosed += () => Focus();
         _palette.ColorChosen += c => _annotations.Color = c;
         _palette.SizeChosen += s => _annotations.Size = s;
@@ -173,7 +178,7 @@ public sealed class OverlayView : Canvas
         bool drawing = Area != null && _annotations.Tool != Tool.None;
         bool onEdge = _grip is not (Grip.None or Grip.Inside);
         UpdatePointer();
-        if (_annotations.PointedStep != null && (drawing || clicks == 1))
+        if (_annotations.PointedItem != null && (drawing || clicks == 1))
         {
             _annotations.PointerDown(Center(_cursor));
             _drag = Drag.Draw;
@@ -185,7 +190,7 @@ public sealed class OverlayView : Canvas
         }
         else if (drawing)
         {
-            bool single = _annotations.Tool is Tool.Text or Tool.Step; // placed with a click, not a drag
+            bool single = _annotations.Tool is Tool.Text or Tool.Step or Tool.Stamp; // placed with a click, not a drag
             if (single && _grip != Grip.Inside) return; // it would land outside the picture
             _annotations.UiScale = ScaleAt(p);
             _annotations.PointerDown(Center(_cursor));
@@ -249,11 +254,11 @@ public sealed class OverlayView : Canvas
         else if (Area != null && _annotations.Tool != Tool.Pixelate) _annotations.Size += direction; // its blocks have one size
     }
 
-    /// <summary>Right click: erase a numbered step. Anywhere else it's a step back.</summary>
+    /// <summary>Right click: erase a numbered step or a stamp. Anywhere else it's a step back.</summary>
     internal void RightClick(Point p)
     {
         if (_drag == Drag.None && !_overToolbar) { _cursor = ToPixel(p); Refresh(); }
-        if (_annotations.EraseStep()) Refresh(); else StepBack();
+        if (_annotations.EraseItem()) Refresh(); else StepBack();
     }
 
     /// <summary>Put the tool away, then the selection, then close.</summary>
@@ -468,7 +473,7 @@ public sealed class OverlayView : Canvas
 
     private void UpdateCursor()
     {
-        if (_annotations.PointedStep != null) { Cursor = Cursors.Hand; return; }
+        if (_annotations.PointedItem != null) { Cursor = Cursors.Hand; return; }
         if (_annotations.ReplacesCursor) { Cursor = Cursors.None; return; }
         if (Mode != OverlayMode.Screenshot || Area is not { } area || _drag is Drag.Select or Drag.Draw) { Cursor = Cursors.Cross; return; }
         var grip = _drag == Drag.Adjust ? _grip : Selection.HitTest(area, Center(_cursor), 7 * ScaleAt(Center(_cursor)));

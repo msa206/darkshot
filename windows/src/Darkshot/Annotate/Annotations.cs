@@ -177,14 +177,25 @@ public sealed class TextAnnotation(Point origin, string text, Color color, doubl
         dc.DrawText(new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, Face, size, Solid(color), 1), origin);
 }
 
-/// <summary>A numbered bubble. It never changes: moving or renumbering one makes a new one, so undo can keep the old one.</summary>
-public sealed class StepAnnotation(Point center, int number, Color color, double radius) : Annotation
+/// <summary>
+/// Something placed with a click, which can be dragged somewhere else or erased: a numbered step or a stamp. It never
+/// changes: moving it makes a new one, so undo can keep the old one.
+/// </summary>
+public abstract class PlacedAnnotation : Annotation
 {
-    public Point Center => center;
+    public abstract Point Center { get; }
+    public abstract bool Contains(Point p);
+    public abstract PlacedAnnotation MovedTo(Point p);
+}
+
+/// <summary>A numbered bubble.</summary>
+public sealed class StepAnnotation(Point center, int number, Color color, double radius) : PlacedAnnotation
+{
+    public override Point Center => center;
     public int Number => number;
 
-    public bool Contains(Point p) => (p - center).Length <= radius * 1.06; // with the white edge
-    public StepAnnotation MovedTo(Point p) => new(p, number, color, radius);
+    public override bool Contains(Point p) => (p - center).Length <= radius * 1.06; // with the white edge
+    public override StepAnnotation MovedTo(Point p) => new(p, number, color, radius);
     public StepAnnotation Renumbered(int other) => new(center, other, color, radius);
 
     public override void Draw(DrawingContext dc)
@@ -194,6 +205,90 @@ public sealed class StepAnnotation(Point center, int number, Color color, double
         var label = new FormattedText(number.ToString(CultureInfo.InvariantCulture), CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight, TextAnnotation.Face, radius * (number < 10 ? 1.25 : number < 100 ? 1.05 : 0.8), Solid(ink), 1);
         dc.DrawText(label, new Point(center.X - label.Width / 2, center.Y - label.Height / 2));
+    }
+}
+
+public enum Stamp { Check, Cross, Warning, Question, Star, Pointer }
+
+/// <summary>A ready-made mark, each in its own color: a check, a cross, a warning, a question, a star, or a mouse pointer.</summary>
+public sealed class StampAnnotation(Point center, Stamp stamp, double radius) : PlacedAnnotation
+{
+    public static readonly IReadOnlyList<(Stamp Stamp, string Name)> All =
+        [(Stamp.Check, "Check"), (Stamp.Cross, "Cross"), (Stamp.Warning, "Warning"), (Stamp.Question, "Question"), (Stamp.Star, "Star"), (Stamp.Pointer, "Mouse pointer")];
+
+    // The pointer's outline, with its tip at 0,0, on a grid 20 high.
+    private static readonly Point[] Arrow = [new(0, 0), new(0, 17), new(4.5, 13), new(7.5, 20), new(10.2, 18.9), new(7.3, 12.1), new(12.8, 12.1)];
+
+    public override Point Center => center;
+    public Stamp Stamp => stamp;
+
+    /// <summary>The pointer is placed by its tip, so it points at where you clicked.</summary>
+    public override bool Contains(Point p) => stamp == Stamp.Pointer
+        ? new Rect(center.X - 3, center.Y - 3, 13 * radius / 10 + 6, 2 * radius + 6).Contains(p)
+        : (p - center).Length <= radius * 1.06;
+
+    public override StampAnnotation MovedTo(Point p) => new(p, stamp, radius);
+
+    public override void Draw(DrawingContext dc)
+    {
+        double r = radius, edge = Math.Max(1.5, r * 0.11);
+        var white = Solid(Colors.White);
+        switch (stamp)
+        {
+            case Stamp.Pointer:
+                dc.DrawGeometry(white, Stroke(Solid(Color.FromRgb(0x14, 0x14, 0x16)), Math.Max(1, r * 0.1)), Shape(Arrow.Select(a => center + (Vector)a * (r / 10))));
+                return;
+            case Stamp.Star:
+                var points = Enumerable.Range(0, 10).Select(i =>
+                {
+                    double angle = -Math.PI / 2 + i * Math.PI / 5, reach = i % 2 == 0 ? r * 1.08 : r * 0.47;
+                    return center + new Vector(Math.Cos(angle), Math.Sin(angle)) * reach;
+                });
+                dc.DrawGeometry(Solid(Color.FromRgb(0xFF, 0xC2, 0x1A)), Stroke(white, edge), Shape(points));
+                return;
+        }
+
+        var color = stamp switch
+        {
+            Stamp.Check => Color.FromRgb(0x22, 0xA5, 0x4B),
+            Stamp.Cross => Color.FromRgb(0xE5, 0x30, 0x2A),
+            Stamp.Warning => Color.FromRgb(0xFF, 0x9F, 0x0A),
+            _ => Color.FromRgb(0x0A, 0x7A, 0xF0),
+        };
+        dc.DrawEllipse(Solid(color), Stroke(white, edge), center, r, r);
+        var mark = Stroke(white, r * 0.2);
+        Point At(double x, double y) => center + new Vector(x, y) * r;
+        switch (stamp)
+        {
+            case Stamp.Check:
+                dc.DrawGeometry(null, mark, Shape([At(-0.42, 0.03), At(-0.13, 0.32), At(0.43, -0.28)], closed: false));
+                break;
+            case Stamp.Cross:
+                dc.DrawLine(mark, At(-0.3, -0.3), At(0.3, 0.3));
+                dc.DrawLine(mark, At(0.3, -0.3), At(-0.3, 0.3));
+                break;
+            case Stamp.Warning:
+                dc.DrawLine(mark, At(0, -0.46), At(0, 0.1));
+                dc.DrawEllipse(white, null, At(0, 0.43), r * 0.12, r * 0.12);
+                break;
+            default:
+                var label = new FormattedText("?", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, TextAnnotation.Face, r * 1.35, white, 1);
+                dc.DrawText(label, new Point(center.X - label.Width / 2, center.Y - label.Height / 2));
+                break;
+        }
+    }
+
+    private static StreamGeometry Shape(IEnumerable<Point> points, bool closed = true)
+    {
+        var shape = new StreamGeometry();
+        using (var g = shape.Open())
+        {
+            var list = points.ToList();
+            g.BeginFigure(list[0], closed, closed);
+            g.PolyLineTo(list.Skip(1).ToList(), true, true);
+        }
+        shape.Freeze();
+        return shape;
     }
 }
 

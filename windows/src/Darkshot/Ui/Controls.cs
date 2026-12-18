@@ -61,11 +61,14 @@ public sealed class ToolStrip : FloatingPanel
         (Tool.Arrow, "Arrow", Key.A, Icons.Arrow), (Tool.Box, "Box", Key.R, Icons.Box),
         (Tool.Line, "Line", Key.L, Icons.Line), (Tool.Pen, "Pen", Key.P, Icons.Pen),
         (Tool.Highlighter, "Highlighter", Key.H, Icons.Highlighter), (Tool.Text, "Text", Key.T, Icons.Text),
-        (Tool.Step, "Numbered steps", Key.N, Icons.Step), (Tool.Pixelate, "Pixelate", Key.B, Icons.Pixelate),
+        (Tool.Step, "Numbered steps", Key.N, Icons.Step), (Tool.Stamp, "Stamps", Key.I, Icons.Stamp),
+        (Tool.Pixelate, "Pixelate", Key.B, Icons.Pixelate),
     ];
 
     private readonly AnnotationCanvas _canvas;
     private readonly Dictionary<Tool, IconButton> _buttons = [];
+    private readonly Dictionary<Stamp, IconButton> _stamps = [];
+    private readonly StackPanel _stampRow;
     private readonly IconButton _undo = new("Undo", "Ctrl Z", Icons.Undo), _redo = new("Redo", "Ctrl Y", Icons.Redo);
     private readonly Ellipse _dot = new();
 
@@ -80,6 +83,24 @@ public sealed class ToolStrip : FloatingPanel
             _buttons[tool] = button;
             stack.Children.Add(button);
         }
+
+        // The stamps to choose from, right after their button while it's on.
+        _stampRow = new StackPanel { Orientation = orientation };
+        foreach (var (stamp, name) in StampAnnotation.All)
+        {
+            var picture = new DrawingGroup();
+            using (var dc = picture.Open()) new StampAnnotation(stamp == Stamp.Pointer ? new(6.5, 0) : new(12, 12), stamp, 10).Draw(dc);
+            var button = new IconButton(name, (_stamps.Count + 1).ToString(), null)
+            {
+                Content = new Image { Source = new DrawingImage(picture), Width = 20, Height = 20 },
+            };
+            button.Click += (_, _) => _canvas.Stamp = stamp;
+            _stamps[stamp] = button;
+            _stampRow.Children.Add(button);
+        }
+        var drawer = new Border { Background = Theme.Hover, CornerRadius = new(8), Child = _stampRow, Margin = new(1) };
+        stack.Children.Insert(stack.Children.IndexOf(_buttons[Tool.Stamp]) + 1, drawer);
+        _stampRow.Tag = drawer;
         stack.Children.Add(Separator(orientation));
         Swatch = new IconButton("Color and size", "Scroll to resize", null)
         {
@@ -101,13 +122,15 @@ public sealed class ToolStrip : FloatingPanel
     public event Action? PaletteToggled;
 
     public IconButton Swatch { get; }
-    public IEnumerable<IconButton> Buttons => [.. _buttons.Values, Swatch, _undo, _redo];
+    public IEnumerable<IconButton> Buttons => [.. _buttons.Values, .. _stamps.Values, Swatch, _undo, _redo];
 
     public void Toggle(Tool tool) => _canvas.Tool = _canvas.Tool == tool ? Tool.None : tool;
 
     private void Refresh()
     {
         foreach (var (tool, button) in _buttons) button.IsActive = tool == _canvas.Tool;
+        foreach (var (stamp, button) in _stamps) button.IsActive = stamp == _canvas.Stamp;
+        ((Border)_stampRow.Tag).Visibility = _canvas.Tool == Tool.Stamp ? Visibility.Visible : Visibility.Collapsed;
         _dot.Fill = new SolidColorBrush(_canvas.Color);
         _dot.Width = _dot.Height = 8 + _canvas.Size * 0.5;
         _undo.IsEnabled = _canvas.CanUndo;

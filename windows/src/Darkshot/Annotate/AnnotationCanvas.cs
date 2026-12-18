@@ -7,7 +7,7 @@ using System.Windows.Shapes;
 
 namespace Darkshot;
 
-public enum Tool { None, Arrow, Box, Line, Pen, Highlighter, Text, Step, Pixelate }
+public enum Tool { None, Arrow, Box, Line, Pen, Highlighter, Text, Step, Stamp, Pixelate }
 
 /// <summary>The drawing surface that sits on top of a picture. One unit is one picture pixel.</summary>
 public sealed class AnnotationCanvas : Canvas
@@ -27,7 +27,7 @@ public sealed class AnnotationCanvas : Canvas
     private TextBox? _editor;
     private Color _ink, _marker = Color.FromRgb(0xFF, 0xE0, 0x00);
 
-    private StepAnnotation? _held, _heldBefore; // the step being dragged, where it is now and where it was
+    private PlacedAnnotation? _held, _heldBefore; // the step or stamp being dragged, where it is now and where it was
     private Point _heldAt;
     private int? _typedNext; // the number typed for the next step, until it's placed
     private (StepAnnotation? Before, StepAnnotation? Now, int Number, long Time)? _typed; // the last digit, in case more follow
@@ -108,14 +108,28 @@ public sealed class AnnotationCanvas : Canvas
     private double MarkerWidth => (Size * 4 + 4) * UiScale;
     private double TextSize => (10 + Size * 2.5) * UiScale;
     private double StepRadius => (8 + Size * 1.5) * UiScale;
+    private double StampRadius => (9 + Size * 2) * UiScale;
+
+    /// <summary>The stamp a click places.</summary>
+    public Stamp Stamp
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            ShowDraft();
+            Changed?.Invoke();
+        }
+    }
     private int BlockSize => (int)Math.Round(14 * UiScale); // always the same, it has nothing to do with the line
 
     public void PointerDown(Point p)
     {
         if (IsTyping) { CommitText(); return; } // the first click outside only finishes the text
-        if (StepAt(p) is { } step)
+        if (ItemAt(p) is { } item)
         {
-            (_held, _heldBefore, _heldAt) = (step, step, p);
+            (_held, _heldBefore, _heldAt) = (item, item, p);
             ShowDraft();
             return;
         }
@@ -128,6 +142,9 @@ public sealed class AnnotationCanvas : Canvas
                 _items.Add(new StepAnnotation(p, NextNumber, Color, StepRadius));
                 _typedNext = null;
                 ShowItems();
+                return;
+            case Tool.Stamp:
+                Add(new StampAnnotation(p, Stamp, StampRadius));
                 return;
         }
         _draft = Tool switch
@@ -236,10 +253,10 @@ public sealed class AnnotationCanvas : Canvas
         Changed?.Invoke();
     }
 
-    /// <summary>What's being drawn, or else the step that a click would place, or how thick the next line is.</summary>
+    /// <summary>What's being drawn, or else the step or stamp that a click would place, or how thick the next line is.</summary>
     private void ShowDraft()
     {
-        if (ShowsNextStep) _layer.ShowDraft(0.65, new StepAnnotation(Pointer!.Value, NextNumber, Color, StepRadius));
+        if (ShowsNextItem) _layer.ShowDraft(0.65, Tool == Tool.Step ? new StepAnnotation(Pointer!.Value, NextNumber, Color, StepRadius) : new StampAnnotation(Pointer!.Value, Stamp, StampRadius));
         else _layer.ShowDraft(1, _draft, Brush);
     }
 
@@ -253,16 +270,18 @@ public sealed class AnnotationCanvas : Canvas
         _ => null,
     };
 
-    // ---- Numbered steps ----
+    // ---- Numbered steps and stamps ----
 
-    /// <summary>The placed step under the mouse, or the one being dragged. Other tools draw over steps instead.</summary>
-    public StepAnnotation? PointedStep => _held ?? (Pointer is { } p ? StepAt(p) : null);
+    /// <summary>The step or stamp under the mouse, or the one being dragged. Other tools draw over them instead.</summary>
+    public PlacedAnnotation? PointedItem => _held ?? (Pointer is { } p ? ItemAt(p) : null);
 
-    /// <summary>True while the canvas draws the mouse pointer itself, as the next step or the next line's thickness.</summary>
-    public bool ReplacesCursor => ShowsNextStep || Brush != null;
+    private StepAnnotation? PointedStep => PointedItem as StepAnnotation;
 
-    /// <summary>True while the next step follows the mouse.</summary>
-    public bool ShowsNextStep => Tool == Tool.Step && Pointer != null && PointedStep == null;
+    /// <summary>True while the canvas draws the mouse pointer itself, as the next step or stamp, or the next line's thickness.</summary>
+    public bool ReplacesCursor => ShowsNextItem || Brush != null;
+
+    /// <summary>True while the next step or stamp follows the mouse.</summary>
+    public bool ShowsNextItem => Tool is Tool.Step or Tool.Stamp && Pointer != null && PointedItem == null;
 
     /// <summary>The typed number, or else the first one that's free after the last step placed.</summary>
     internal int NextNumber
@@ -277,8 +296,14 @@ public sealed class AnnotationCanvas : Canvas
         }
     }
 
-    private StepAnnotation? StepAt(Point p) =>
-        Tool is Tool.None or Tool.Step ? _items.OfType<StepAnnotation>().LastOrDefault(s => s.Contains(p)) : null;
+    /// <summary>With no tool, steps and stamps can be moved. With one of them, only that kind.</summary>
+    private PlacedAnnotation? ItemAt(Point p) => Tool switch
+    {
+        Tool.None => _items.OfType<PlacedAnnotation>().LastOrDefault(s => s.Contains(p)),
+        Tool.Step => _items.OfType<StepAnnotation>().LastOrDefault(s => s.Contains(p)),
+        Tool.Stamp => _items.OfType<StampAnnotation>().LastOrDefault(s => s.Contains(p)),
+        _ => null,
+    };
 
     /// <summary>The part that shows drawings.</summary>
     private Rect Limits => Clip?.Bounds ?? new Rect(0, 0, _picture.Width, _picture.Height);
@@ -300,15 +325,16 @@ public sealed class AnnotationCanvas : Canvas
     }
 
     /// <summary>
-    /// Removes the step under the mouse. The ones that count on from it move up, so 1 2 3 4 without the 2 is 1 2 3.
-    /// Numbers after a gap stay as they are, because that gap was made on purpose.
+    /// Removes the step or stamp under the mouse. The steps that count on from it move up, so 1 2 3 4 without the 2 is
+    /// 1 2 3. Numbers after a gap stay as they are, because that gap was made on purpose.
     /// </summary>
-    public bool EraseStep()
+    public bool EraseItem()
     {
-        if (PointedStep is not { } step) return false;
+        if (PointedItem is not { } item) return false;
         Remember();
         _held = null;
-        _items.Remove(step);
+        _items.Remove(item);
+        if (item is not StepAnnotation step) { ShowItems(); return true; }
         var taken = _items.OfType<StepAnnotation>().Select(s => s.Number).ToHashSet();
         int last = step.Number;
         if (!taken.Contains(last)) while (taken.Contains(last + 1)) last++;
@@ -318,9 +344,17 @@ public sealed class AnnotationCanvas : Canvas
         return true;
     }
 
-    /// <summary>Changes the number under the mouse, or else the next one. Digits typed quickly make one number.</summary>
+    /// <summary>
+    /// Changes the number under the mouse, or else the next one. Digits typed quickly make one number. With stamps,
+    /// picks one of them.
+    /// </summary>
     public bool TypeDigit(int digit)
     {
+        if (Tool == Tool.Stamp)
+        {
+            if (digit >= 1 && digit <= StampAnnotation.All.Count) Stamp = StampAnnotation.All[digit - 1].Stamp;
+            return true;
+        }
         var step = PointedStep;
         if (step == null && Tool != Tool.Step) return false;
         if (_held != null) return true; // not halfway through a drag

@@ -26,7 +26,7 @@ internal static class Shortcuts
             case (Key.Y, Ctrl) or (Key.Z, Ctrl | Shift): canvas.Redo(); return true;
         }
         if (mods != None) return false;
-        if (key is Key.Delete or Key.Back) return canvas.EraseStep();
+        if (key is Key.Delete or Key.Back) return canvas.EraseItem();
         int digit = key is >= Key.D0 and <= Key.D9 ? key - Key.D0 : key is >= Key.NumPad0 and <= Key.NumPad9 ? key - Key.NumPad0 : -1;
         if (digit >= 0) return isRepeat || canvas.TypeDigit(digit);
         foreach (var tool in ToolStrip.Tools)

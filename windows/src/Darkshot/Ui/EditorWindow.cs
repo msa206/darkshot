@@ -80,7 +80,7 @@ public sealed class EditorWindow : Window
             UpdateCursor();
         };
         _page.MouseLeave += (_, _) => Point(null);
-        _page.MouseRightButtonUp += (_, e) => { Point(e.GetPosition(_page)); _annotations.EraseStep(); };
+        _page.MouseRightButtonUp += (_, e) => { Point(e.GetPosition(_page)); _annotations.EraseItem(); };
         _page.MouseLeftButtonUp += (_, e) =>
         {
             if (!_page.IsMouseCaptured) return;
@@ -191,7 +191,7 @@ public sealed class EditorWindow : Window
 
     private void UpdateCursor() => _page.Cursor = _annotations.Tool switch
     {
-        _ when _annotations.PointedStep != null => Cursors.Hand,
+        _ when _annotations.PointedItem != null => Cursors.Hand,
         _ when _annotations.ReplacesCursor => Cursors.None,
         Tool.None => Cursors.Arrow,
         Tool.Text => Cursors.IBeam,

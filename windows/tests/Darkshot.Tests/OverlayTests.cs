@@ -295,10 +295,10 @@ public class OverlayTests
         using var s = WithSteps(3);
         var canvas = s.View.Annotations;
         StepAnnotation Second() => canvas.Items.OfType<StepAnnotation>().Single(a => a.Number == 2);
-        Assert.AreEqual((Cursors.None, true), (s.View.Cursor, canvas.ShowsNextStep), "the next step is the pointer");
+        Assert.AreEqual((Cursors.None, true), (s.View.Cursor, canvas.ShowsNextItem), "the next step is the pointer");
 
         s.View.PointerMove(new(305, 302));
-        Assert.AreEqual((Cursors.Hand, false), (s.View.Cursor, canvas.ShowsNextStep));
+        Assert.AreEqual((Cursors.Hand, false), (s.View.Cursor, canvas.ShowsNextItem));
         var before = Second().Center;
         s.Drag(305, 302, 405, 402);
         Assert.AreEqual(before + new Vector(100, 100), Second().Center, "it keeps its distance to the mouse");
@@ -330,6 +330,39 @@ public class OverlayTests
         s.Press(Key.A).Click(400, 400);
         s.View.PointerDown(new(400, 400), clicks: 2);
         Assert.AreEqual(OverlayAction.Copy, s.Results.Single().Action);
+    });
+
+    [TestMethod]
+    public void Stamps_are_placed_moved_and_erased() => Ui.Run(() =>
+    {
+        using var s = new Session();
+        s.Drag(100, 70, 979, 689).Press(Key.I);
+        var canvas = s.View.Annotations;
+        Stamp[] Stamps() => [.. canvas.Items.OfType<StampAnnotation>().Select(a => a.Stamp)];
+        s.View.PointerMove(new(300, 300));
+        Assert.AreEqual((Cursors.None, true), (s.View.Cursor, canvas.ShowsNextItem), "the next stamp is the pointer");
+
+        s.Click(300, 300).Press(Key.D2).Click(400, 300);
+        s.View.Tools.Buttons.Single(b => b.Label == "Star").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        s.Click(500, 300);
+        CollectionAssert.AreEqual(new[] { Stamp.Check, Stamp.Cross, Stamp.Star }, Stamps());
+        Assert.AreEqual(Stamp.Star, canvas.Stamp);
+
+        s.View.PointerMove(new(405, 303));
+        Assert.AreEqual((Cursors.Hand, false), (s.View.Cursor, canvas.ShowsNextItem));
+        s.Drag(405, 303, 455, 353);
+        Assert.AreEqual((new Point(450.5, 350.5), 3), (canvas.Items.OfType<StampAnnotation>().ElementAt(1).Center, canvas.Items.Count), "moved, not placed");
+        s.View.RightClick(new(450, 350));
+        CollectionAssert.AreEqual(new[] { Stamp.Check, Stamp.Star }, Stamps());
+        s.Press(Key.Z, ModifierKeys.Control);
+        Assert.AreEqual(3, canvas.Items.Count, "erasing is one undo");
+
+        s.Press(Key.N).Click(600, 300); // steps don't pick up stamps, and the other way round
+        Assert.AreEqual(4, canvas.Items.Count);
+        s.Press(Key.I).Click(600, 300);
+        Assert.AreEqual(5, canvas.Items.Count);
+        s.Press(Key.I).Drag(300, 300, 300, 400);
+        Assert.AreEqual(new Point(300.5, 400.5), canvas.Items.OfType<StampAnnotation>().First().Center, "without a tool, stamps move too");
     });
 
     [TestMethod]
@@ -423,15 +456,15 @@ public class OverlayTests
         foreach (var (x, y, where) in new[] { (100, 400, "the edge"), (50, 400, "outside"), (300, 300, "a step") })
         {
             s.View.PointerMove(new(x, y));
-            Assert.AreEqual((false, false), (canvas.ShowsNextStep, s.View.Cursor == Cursors.None), where);
+            Assert.AreEqual((false, false), (canvas.ShowsNextItem, s.View.Cursor == Cursors.None), where);
         }
         s.View.PointerMove(new(600, 600));
         s.Press(Key.C);
-        Assert.AreEqual((false, false), (canvas.ShowsNextStep, s.View.Cursor == Cursors.None), "the color picker");
+        Assert.AreEqual((false, false), (canvas.ShowsNextItem, s.View.Cursor == Cursors.None), "the color picker");
         s.Press(Key.C);
-        Assert.IsTrue(canvas.ShowsNextStep);
+        Assert.IsTrue(canvas.ShowsNextItem);
         s.Press(Key.A);
-        Assert.IsFalse(canvas.ShowsNextStep);
+        Assert.IsFalse(canvas.ShowsNextItem);
     });
 
     [TestMethod]
@@ -610,6 +643,15 @@ public class OverlayTests
             s.View.UpdateLayout();
             s.View.Tips.Show(s.View.Actions.Buttons[2], beside: false);
             s.Snapshot("overlay-9-tiny", Left);
+        }
+        using (var s = new Session())
+        {
+            s.Drag(100, 70, 979, 689).Press(Key.I);
+            for (int i = 0; i < StampAnnotation.All.Count; i++) s.Press(Key.D1 + i).Click(200 + i * 90, 300);
+            s.View.Annotations.Size = 10;
+            for (int i = 0; i < StampAnnotation.All.Count; i++) s.Press(Key.D1 + i).Click(200 + i * 110, 450);
+            s.Press(Key.D2).View.PointerMove(new(700, 600));
+            s.Snapshot("overlay-16-stamps", Left);
         }
         foreach (var (key, name) in new[] { (Key.R, "box"), (Key.H, "highlighter") })
         {

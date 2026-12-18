@@ -27,10 +27,11 @@ All of these can be changed in Settings.
 | `Ctrl A` / `⌘ A` | Select the whole screen. On Windows, again for all screens |
 | `C` | Color picker, with the pixels around the mouse zoomed in. `C` again goes back |
 | `M` | Switch to the ruler |
-| `A` `R` `L` `P` `H` `T` `N` `B` | Arrow, box, line, pen, highlighter, text, numbered steps, pixelate |
+| `A` `R` `L` `P` `H` `T` `N` `I` `B` | Arrow, box, line, pen, highlighter, text, numbered steps, stamps, pixelate |
 | `N`, then type a number | Continue the steps from that number. Point at a step first to change that one |
-| Drag a step | Move it |
-| Right-click a step, or point at it and press `Delete` | Erase it. The steps after it move up |
+| `I`, then `1` to `6` | Pick a stamp: check, cross, warning, question, star or mouse pointer |
+| Drag a step or stamp | Move it |
+| Right-click a step or stamp, or point at it and press `Delete` | Erase it. The steps after it move up |
 | Scroll wheel | Thinner or thicker. The dot at the mouse is as thick as the line |
 | `Shift` while drawing | Straight lines and squares |
 | `Ctrl Z`, `Ctrl Y` / `⌘ Z`, `⇧ ⌘ Z` | Undo, redo |
