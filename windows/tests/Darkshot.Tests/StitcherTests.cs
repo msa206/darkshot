@@ -268,6 +268,13 @@ public class StitcherTests
         stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
         stitcher.Add(page.Frame(0));
         Assert.AreEqual(Stitcher.Step.Lost, stitcher.Add(page.Frame(1500)), "with a header, right away");
+
+        // Coming back from below, with things floating over the bottom of the page. They may not end up in the middle.
+        page = new FakePage { Page = FakePage.Article(5000, 19), Header = 64, Footer = 54, Bubble = true, ScrollBar = true };
+        stitcher = new Stitcher(FakePage.Width, FakePage.View, 1);
+        int[] back = [0, 100, 200, 1500, .. Enumerable.Range(0, 24).Select(i => 1450 - i * 50), .. Steps(page, 90).Where(s => s > 300)];
+        foreach (int at in back) stitcher.Add(page.Frame(at), settled: false);
+        AssertIsWholePage(page, stitcher.Finish(), "too-fast-floating");
     }
 
     private static ScrollCapture.Outcome Capture(Func<int, PixelBuffer> frame, int frames, List<(int Height, bool Lost)>? said = null)

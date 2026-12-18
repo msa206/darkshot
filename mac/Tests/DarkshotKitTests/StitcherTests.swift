@@ -252,6 +252,13 @@ final class StitcherTests: XCTestCase {
         stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
         _ = stitcher.add(page.frame(0))
         XCTAssertEqual(stitcher.add(page.frame(1500)), .lost, "with a header, right away")
+
+        // Coming back from below, with things floating over the bottom of the page. They may not end up in the middle.
+        let busy = FakePage(page: page.page, header: 64, footer: 54, bubble: true, scrollBar: true)
+        stitcher = Stitcher(width: FakePage.width, height: FakePage.view, scale: 1)
+        let up = (0..<24).map { 1450 - $0 * 50 }, down = busy.steps(90).filter { $0 > 300 }
+        for at in [0, 100, 200, 1500] + up + down { _ = stitcher.add(busy.frame(at), settled: false) }
+        assertIsWholePage(busy, stitcher.finish(), "too fast, with things floating")
     }
 
     /// Stands in for the screen: every picture shows the page a bit further, and after the last one the user is done.

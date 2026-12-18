@@ -246,7 +246,7 @@ check("⌘S saves and closes", savedFiles().count == count + 1 && !isOpen(overla
 openOverlay("and again", "2", [.maskCommand, .maskShift])
 drag(200, 200, 500, 400)
 move(532, 68); wait(0.8); shot("08-tip")
-click(532, 309); shot("09-palette")
+click(532, 340); shot("09-palette")
 press(esc); check("Esc closes just the palette", isOpen(overlay))
 press(esc); wait(0.4); check("Esc cancels", !isOpen(overlay))
 
@@ -271,8 +271,8 @@ check("ruler", didMeasure && (board.string(forType: .string) ?? "").range(of: #"
 // Scrolling capture
 func turnPage(_ pixels: Int32) { CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -pixels, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap); wait(0.03) }
 func turnPage(_ pixels: Int32, times: Int) { for _ in 0..<times { turnPage(pixels) } }
-/// Selects an area, presses S, scrolls like a person would and finishes. Returns how tall the picture is.
-@discardableResult func scroll(_ name: String, _ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, finish: CGKeyCode = enter, _ turn: () -> Void) -> Int {
+/// Selects an area, presses S, scrolls like a person would and finishes. Returns the picture.
+@discardableResult func scroll(_ name: String, _ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double, finish: CGKeyCode = enter, _ turn: () -> Void) -> NSBitmapImageRep? {
     openOverlay("overlay for \(name)", "2", [.maskCommand, .maskShift])
     drag(x1, y1, x2, y2)
     press("s")
@@ -281,10 +281,10 @@ func turnPage(_ pixels: Int32, times: Int) { for _ in 0..<times { turnPage(pixel
     shot("20-\(name)-scrolled")
     press(finish)
     let took = until(20) { isOpen("Scrolling capture") || isOpen(overlay) }
-    guard isOpen("Scrolling capture") else { check("scroll \(name)", false, "no editor"); shot("21-\(name)-failed"); press(esc); wait(0.5); return 0 }
+    guard isOpen("Scrolling capture") else { check("scroll \(name)", false, "no editor"); shot("21-\(name)-failed"); press(esc); wait(0.5); return nil }
     wait(1.2); shot("21-\(name)-editor")
     check("editor is in front", inFront() == "Darkshot", inFront())
-    if name == "chrome", let w = windows("Darkshot").first(where: { $0.name.hasPrefix("Scrolling capture") })?.frame {
+    if name == "a-bit-then-esc", let w = windows("Darkshot").first(where: { $0.name.hasPrefix("Scrolling capture") })?.frame {
         press("n"); for dx in [-120.0, -40, 40] { click(w.midX + dx, w.midY) }
         move(w.midX, w.midY + 120); shot("21-\(name)-editor-steps-123")
         drag(w.midX - 40, w.midY, w.midX - 40, w.midY + 80)
@@ -298,11 +298,11 @@ func turnPage(_ pixels: Int32, times: Int) { for _ in 0..<times { turnPage(pixel
     let size = tall.flatMap(NSBitmapImageRep.init(data:))
     check("scroll \(name)", (size?.pixelsHigh ?? 0) > 900, "\(size?.pixelsWide ?? 0)x\(size?.pixelsHigh ?? 0), done after \(String(format: "%.1f", took ?? 0)) s")
     check("editor closes after copying", !isOpen("Scrolling capture"))
-    return size?.pixelsHigh ?? 0
+    return size
 }
 if let w = windows("Google Chrome").max(by: { $0.frame.width < $1.frame.width })?.frame {
     func top() { move(w.midX, w.midY); click(w.midX, w.midY); press(CGKeyCode(115)); wait(1) } // Home
-    func capture(_ name: String, finish: CGKeyCode = enter, _ turn: () -> Void) -> Int { scroll(name, w.minX + 6, w.minY + 40, w.maxX - 6, w.maxY - 6, finish: finish, turn) }
+    func capture(_ name: String, finish: CGKeyCode = enter, _ turn: () -> Void) -> NSBitmapImageRep? { scroll(name, w.minX + 6, w.minY + 40, w.maxX - 6, w.maxY - 6, finish: finish, turn) }
     _ = capture("a-bit-then-esc", finish: esc) { turnPage(40, times: 30) }
     top()
     let whole = capture("chrome") { turnPage(40, times: 300) }
@@ -314,7 +314,10 @@ if let w = windows("Google Chrome").max(by: { $0.frame.width < $1.frame.width })
         wait(0.5); shot("20-too-fast-recovered")
         turnPage(40, times: 340)
     }
-    check("too fast and back up loses nothing", whole > 5000 && abs(whole - recovered) <= 2, "\(whole) and \(recovered)")
+    if let whole, let recovered {
+        let same = whole.pixelsHigh == recovered.pixelsHigh && whole.pixelsWide == recovered.pixelsWide, n = same ? different(whole, recovered, 0, 0) : -1
+        check("too fast and back up gives the same picture", whole.pixelsHigh > 5000 && n == 0, "\(whole.pixelsHigh) and \(recovered.pixelsHigh), \(n) pixels differ")
+    }
 }
 openOverlay("overlay for nothing to scroll", "2", [.maskCommand, .maskShift])
 drag(880, 120, 1010, 600); press("s"); wait(1); press(enter)
@@ -337,8 +340,9 @@ if let w = windows("Darkshot").first(where: { $0.name == "Darkshot Settings" })?
 press(CGKeyCode(13), .maskCommand) // ⌘W
 wait(0.5); check("⌘W closes settings", !isOpen("Darkshot Settings"))
 openOverlay("the new hotkey works", "k", [.maskCommand, .maskControl]); press(esc); wait(0.4)
-click(774, 15); wait(0.7); shot("33-menu") // where the icon is on this machine
-click(800, 84); check("the menu takes a screenshot", until(4) { isOpen(overlay) } != nil); wait(0.4); shot("34-from-menu"); press(esc); wait(0.5)
+let icon = windows("Darkshot").first { $0.frame.minY == 0 && $0.frame.height < 40 }?.frame.midX ?? 774 // macOS 26 doesn't tell, but there it's here
+click(icon, 15); wait(0.7); shot("33-menu")
+click(icon + 26, 46); check("the menu takes a screenshot", until(4) { isOpen(overlay) } != nil); wait(0.4); shot("34-from-menu"); press(esc); wait(0.5)
 
 for i in 1...4 {
     press("2", [.maskCommand, .maskShift]); _ = until(4) { isOpen(overlay) }; wait(0.4); press(esc); wait(1)

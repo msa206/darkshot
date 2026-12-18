@@ -22,6 +22,7 @@ public sealed class Stitcher
     /// <summary>The frame after <see cref="_last"/>, until the page has moved far enough to use it, and how far that is.</summary>
     private Frame? _held;
     private int _heldShift;
+    private bool _isLost;
 
     /// <summary>The lowest frame so far. The result ends with its bottom half, also when the page went back up since.</summary>
     private Frame? _furthest;
@@ -76,7 +77,11 @@ public sealed class Stitcher
         }
 
         // Compare with the frame just before it. In a table of identical rows, only that tells which way the page went.
-        if (FindShift(_held ?? _last, next, expected != 0 ? expected : LastShift) is not { } moved) return Step.Lost;
+        if (FindShift(_held ?? _last, next, expected != 0 ? expected : LastShift) is not { } moved) { _isLost = true; return Step.Lost; }
+        // Coming back after losing track: wait for a good overlap, or the bottom of the last frame is used up to where things
+        // float over it. Unless the page stops here.
+        if (_isLost && !settled && Math.Abs(moved) > _height * 0.5) return Step.Lost;
+        _isLost = false;
         if (moved != 0) LastShift = moved;
         // Use the one before while it's still in reach, and when it's the lowest point before going back up.
         bool turned = moved < 0 && _position + _heldShift > _reach;

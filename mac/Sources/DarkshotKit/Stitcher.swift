@@ -18,6 +18,7 @@ final class Stitcher {
     /// The frame after `last`, until the page has moved far enough to use it, and how far that is.
     private var held: Frame?
     private var heldShift = 0
+    private var isLost = false
 
     /// The lowest frame so far. The result ends with its bottom half, also when the page went back up since.
     private var furthest: Frame?
@@ -69,7 +70,11 @@ final class Stitcher {
         }
 
         // Compare with the frame just before it. In a table of identical rows, only that tells which way the page went.
-        guard let moved = findShift(held ?? old, next, guess: expected != 0 ? expected : lastShift) else { return .lost }
+        guard let moved = findShift(held ?? old, next, guess: expected != 0 ? expected : lastShift) else { isLost = true; return .lost }
+        // Coming back after losing track: wait for a good overlap, or the bottom of the last frame is used up to where things
+        // float over it. Unless the page stops here.
+        if isLost && !settled && Double(abs(moved)) > Double(height) * 0.5 { return .lost }
+        isLost = false
         if moved != 0 { lastShift = moved }
         // Use the one before while it's still in reach, and when it's the lowest point before going back up.
         let turned = moved < 0 && position + heldShift > reach
