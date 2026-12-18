@@ -21,7 +21,7 @@ internal sealed class FakePage
     private static readonly PixelBuffer Chrome = Ui.Run(() => Fake.Draw(Width, 400, dc =>
     {
         dc.DrawRectangle(Brushes.MidnightBlue, null, new Rect(0, 0, Width, 100));
-        dc.DrawText(Fake.Text("Print Nexus        Home    Models    Orders    Account", 17, Colors.White, true), new(24, 18));
+        dc.DrawText(Fake.Text("Example Shop        Home    Models    Orders    Account", 17, Colors.White, true), new(24, 18));
         dc.DrawRectangle(Brushes.WhiteSmoke, null, new Rect(0, 100, Width, 100));
         dc.DrawLine(new Pen(Brushes.Silver, 1), new(0, 100.5), new(Width, 100.5));
         dc.DrawText(Fake.Text("We use cookies to make this page work.      Accept      Decline", 14, Colors.Black), new(24, 118));

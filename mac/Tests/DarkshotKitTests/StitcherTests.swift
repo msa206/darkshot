@@ -18,7 +18,7 @@ private struct FakePage {
         p.draw { c in
             c.setFillColor(RGB(0x14213D).cgColor)
             c.fill(CGRect(x: 0, y: 0, width: width, height: 100))
-            text("Print Nexus        Home    Models    Orders    Account", 17, .white).draw(at: CGPoint(x: 24, y: 18))
+            text("Example Shop        Home    Models    Orders    Account", 17, .white).draw(at: CGPoint(x: 24, y: 18))
             c.setFillColor(RGB(0xF3F4F6).cgColor)
             c.fill(CGRect(x: 0, y: 100, width: width, height: 100))
             c.setFillColor(RGB(0xC0C0C0).cgColor)
