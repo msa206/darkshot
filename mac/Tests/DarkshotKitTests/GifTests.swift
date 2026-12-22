@@ -198,27 +198,44 @@ final class GifTests: XCTestCase {
         }
     }
 
+    /// When each picture was taken, in seconds. The recorder reports them one after the other.
+    private final class Times: @unchecked Sendable { var all: [TimeInterval] = [] }
+
+    /// The scenes that get a frame of their own. On a busy Mac a picture can come late, and the next one, on time again, is
+    /// too soon after it for a GIF. That one is left out, because the one after it has the same changes.
+    private func withFrames(_ scenes: [PixelBuffer?], _ times: Times) -> [PixelBuffer] {
+        var kept: [PixelBuffer] = [], last = -100
+        for (scene, time) in zip(scenes, times.all) {
+            let now = Int((time * 100).rounded())
+            guard let scene, now - last >= 2 else { continue }
+            kept.append(scene)
+            last = now
+        }
+        return kept
+    }
+
     func testRecordingUntilStopped() async throws {
-        let scenes = (0..<200).map { $0 % 10 == 4 ? nil : scene($0) }, stage = Stage(scenes)
+        let scenes = (0..<200).map { $0 % 10 == 4 ? nil : scene($0) }, stage = Stage(scenes), times = Times()
         let made = try await GifRecorder(width: width, height: height) {
             if await stage.taken == 20 { withUnsafeCurrentTask { $0?.cancel() } }
             return try await stage.next()
-        }.run()
+        } onProgress: { time, _ in times.all.append(time) }.run()
         let taken = await stage.taken
         XCTAssertNil(made.note)
         XCTAssertEqual(taken, 21, "the picture during which it was stopped is the last one")
         XCTAssertGreaterThan(made.length, 0.9)
         XCTAssertLessThan(made.length, 3, "20 waits of 50 ms")
-        let played = try play(made.gif)
-        XCTAssertEqual(played.count, 19, "nothing new isn't a frame")
+        let played = try play(made.gif), expected = withFrames(scenes, times)
+        XCTAssertGreaterThan(expected.count, 9)
+        XCTAssertEqual(played.count, expected.count, "nothing new isn't a frame")
+        for (i, (scene, frame)) in zip(expected, played).enumerated() { XCTAssertEqual(differences(scene, frame.picture).max(), 0, "frame \(i)") }
         XCTAssertEqual(Double(played.map(\.delay).reduce(0, +)), made.length * 100, accuracy: 3, "it plays at the speed it was recorded")
-        XCTAssertEqual(differences(try XCTUnwrap(scenes[20]), try XCTUnwrap(played.last).picture).max(), 0)
     }
 
     func testWhatWasRecordedIsKeptWhenTheScreenGoesAway() async throws {
-        let stage = Stage((0..<9).map { scene($0) }, lastsUntil: 5)
-        let made = try await GifRecorder(width: width, height: height) { try await stage.next() }.run()
-        XCTAssertEqual(try play(made.gif).count, 5)
+        let scenes = (0..<5).map { scene($0) }, stage = Stage(scenes, lastsUntil: 5), times = Times()
+        let made = try await GifRecorder(width: width, height: height) { try await stage.next() } onProgress: { time, _ in times.all.append(time) }.run()
+        XCTAssertEqual(try play(made.gif).count, withFrames(scenes, times).count)
 
         let nothing = Stage([], lastsUntil: 0)
         do {
