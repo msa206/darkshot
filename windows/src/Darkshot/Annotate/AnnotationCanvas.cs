@@ -14,6 +14,8 @@ public sealed class AnnotationCanvas : Canvas
 {
     public const int MinSize = 1, MaxSize = 20;
 
+    private enum Edit { Resize, Nudge }
+
     /// <summary>Everything undo brings back.</summary>
     private sealed record State(Annotation[] Items, int? TypedNext);
 
@@ -25,10 +27,14 @@ public sealed class AnnotationCanvas : Canvas
     private BrushTip? _aim; // the mouse pointer while drawing
     private Grid? _editorFrame;
     private TextBox? _editor;
+    private TextAnnotation? _retyped; // the text that's being changed in the text box
+    private Ink _textInk;
     private Color _ink, _marker = Color.FromRgb(0xFF, 0xE0, 0x00);
 
-    private PlacedAnnotation? _held, _heldBefore; // the step or stamp being dragged, where it is now and where it was
+    private Annotation? _held, _heldBefore; // the drawing being dragged, the way it is now and the way it was
     private Point _heldAt;
+    private int? _handle; // the point of it being dragged, or null when all of it moves
+    private (Annotation Item, Edit Edit)? _lastEdit; // a few of the same small changes in a row are one undo
     private int? _typedNext; // the number typed for the next step, until it's placed
     private (StepAnnotation? Before, StepAnnotation? Now, int Number, long Time)? _typed; // the last digit, in case more follow
 
@@ -60,6 +66,20 @@ public sealed class AnnotationCanvas : Canvas
             if (field == value) return;
             CommitText();
             field = value;
+            Selected = null;
+            ShowDraft();
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>The drawing that the color, the size and the Delete key are for. Only while no tool is on.</summary>
+    public Annotation? Selected
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
             ShowDraft();
             Changed?.Invoke();
         }
@@ -77,14 +97,24 @@ public sealed class AnnotationCanvas : Canvas
         }
     }
 
-    /// <summary>The current color. The highlighter remembers its own, because red ink and yellow marker is what people want.</summary>
+    /// <summary>What the next drawing gets. The highlighter remembers its own color, because red ink and yellow marker is what people want.</summary>
+    private Ink NextInk => new(Tool == Tool.Highlighter ? _marker : _ink, _size, UiScale);
+
+    /// <summary>The color and size the toolbar shows: of the text being changed, the selected drawing, or else the next one.</summary>
+    private Ink ShownInk => _retyped != null ? _textInk : Selected?.Ink is { } ink ? Selected.HasColor ? ink : ink with { Color = _ink } : NextInk;
+
     public Color Color
     {
-        get => Tool == Tool.Highlighter ? _marker : _ink;
+        get => ShownInk.Color;
         set
         {
-            if (Tool == Tool.Highlighter) _marker = value; else _ink = value;
-            StyleEditor();
+            if (_retyped != null) StyleEditor(_textInk with { Color = value });
+            else if (Selected is { HasColor: true, Ink: { } ink }) Change(Selected, Selected.With(ink with { Color = value }));
+            else
+            {
+                if (Tool == Tool.Highlighter) _marker = value; else _ink = value;
+                StyleEditor(NextInk);
+            }
             ShowDraft();
             Changed?.Invoke();
         }
@@ -92,23 +122,26 @@ public sealed class AnnotationCanvas : Canvas
 
     public int Size
     {
-        get;
+        get => ShownInk.Size;
         set
         {
             value = Math.Clamp(value, MinSize, MaxSize);
-            if (field == value) return;
-            field = value;
-            StyleEditor();
+            if (Size == value) return;
+            if (_retyped != null) StyleEditor(_textInk with { Size = value });
+            else if (Selected is { Ink: { } ink }) Change(Selected, Selected.With(ink with { Size = value }), Edit.Resize);
+            else
+            {
+                _size = value;
+                StyleEditor(NextInk);
+            }
             ShowDraft();
             Changed?.Invoke();
         }
-    } = 4;
+    }
+    private int _size = 4;
 
-    private double LineWidth => Size * UiScale;
-    private double MarkerWidth => (Size * 4 + 4) * UiScale;
-    private double TextSize => (10 + Size * 2.5) * UiScale;
-    private double StepRadius => (8 + Size * 1.5) * UiScale;
-    private double StampRadius => (9 + Size * 2) * UiScale;
+    /// <summary>False when the scroll wheel has nothing to change: the blocks of the pixelate tool have one size.</summary>
+    public bool HasSize => Selected != null ? Selected.Ink != null : Tool != Tool.Pixelate;
 
     /// <summary>The stamp a click places.</summary>
     public Stamp Stamp
@@ -124,12 +157,25 @@ public sealed class AnnotationCanvas : Canvas
     }
     private int BlockSize => (int)Math.Round(14 * UiScale); // always the same, it has nothing to do with the line
 
-    public void PointerDown(Point p)
+    /// <summary>Starts with the drawings of a picture that was finished before.</summary>
+    public void Load(IEnumerable<Annotation> items)
+    {
+        _items.Clear();
+        _items.AddRange(items.Select(i => i is PixelateAnnotation blocks ? blocks.On(_picture) : i));
+        ShowItems();
+    }
+
+    /// <param name="clicks">2 for the second press of a double-click, which opens a text to change it.</param>
+    public void PointerDown(Point p, int clicks = 1)
     {
         if (IsTyping) { CommitText(); return; } // the first click outside only finishes the text
-        if (ItemAt(p) is { } item)
+        int? handle = HandleAt(p);
+        var item = handle != null ? Selected : ItemAt(p);
+        if (Tool == Tool.None) Selected = item;
+        if (item is TextAnnotation text && clicks == 2) { OpenEditor(text); return; }
+        if (item != null)
         {
-            (_held, _heldBefore, _heldAt) = (item, item, p);
+            (_held, _heldBefore, _heldAt, _handle) = (item, item, p, handle);
             ShowDraft();
             return;
         }
@@ -139,22 +185,22 @@ public sealed class AnnotationCanvas : Canvas
             case Tool.Text: OpenEditor(p); return;
             case Tool.Step:
                 Remember();
-                _items.Add(new StepAnnotation(p, NextNumber, Color, StepRadius));
+                _items.Add(new StepAnnotation(p, NextNumber, NextInk));
                 _typedNext = null;
                 ShowItems();
                 return;
             case Tool.Stamp:
-                Add(new StampAnnotation(p, Stamp, StampRadius));
+                Add(new StampAnnotation(p, Stamp, NextInk));
                 return;
         }
         _draft = Tool switch
         {
-            Tool.Arrow => new ArrowAnnotation(p, Color, LineWidth),
-            Tool.Box => new BoxAnnotation(p, Color, LineWidth),
-            Tool.Line => new LineAnnotation(p, Color, LineWidth),
-            Tool.Pen => StrokeAnnotation.Pen(p, Color, LineWidth, UiScale),
-            Tool.Highlighter => StrokeAnnotation.Highlighter(p, Color, MarkerWidth),
-            Tool.Pixelate => new PixelateAnnotation(_picture, p, BlockSize),
+            Tool.Arrow => new ArrowAnnotation(p, p, NextInk),
+            Tool.Box => new BoxAnnotation(p, p, NextInk),
+            Tool.Line => new LineAnnotation(p, p, NextInk),
+            Tool.Pen => StrokeAnnotation.Pen(p, NextInk),
+            Tool.Highlighter => StrokeAnnotation.Highlighter(p, NextInk),
+            Tool.Pixelate => new PixelateAnnotation(_picture, p, p, BlockSize),
             _ => null,
         };
         _aim = BrushAt(p)?.DrawingAt(p);
@@ -163,7 +209,7 @@ public sealed class AnnotationCanvas : Canvas
 
     public void PointerMove(Point p, bool straight)
     {
-        if (_held != null) { MoveHeld(p); return; }
+        if (_held != null) { MoveHeld(p, straight); return; }
         if (_draft == null)
         {
             if (Pointer != null) Pointer = p; // Esc dropped the drawing, and the button is still down
@@ -176,11 +222,12 @@ public sealed class AnnotationCanvas : Canvas
 
     public void PointerUp(Point p, bool straight)
     {
-        if (_held != null)
+        if (_held is { } held)
         {
-            MoveHeld(p);
+            MoveHeld(p, straight);
+            bool moved = _held != _heldBefore;
             _held = null;
-            ShowDraft();
+            if (!moved && Tool == Tool.Text) OpenEditor((TextAnnotation)held); else ShowDraft();
             return;
         }
         if (_draft is not { } draft) return;
@@ -189,7 +236,7 @@ public sealed class AnnotationCanvas : Canvas
         if (!draft.IsEmpty) Add(draft);
     }
 
-    /// <summary>Drops what's being drawn, or puts the step being dragged back.</summary>
+    /// <summary>Drops what's being drawn, or puts the drawing being dragged back.</summary>
     public bool CancelDraft()
     {
         if (_held != null)
@@ -221,19 +268,34 @@ public sealed class AnnotationCanvas : Canvas
     {
         _past.Push(Now);
         _future.Clear();
-        _typed = null;
+        (_typed, _lastEdit) = (null, null);
     }
 
     private void Restore(State state)
     {
+        // What was selected stays selected, the way it was then. When something was added or erased, it may be gone.
+        int selected = Selected != null && _items.Count == state.Items.Length ? _items.IndexOf(Selected) : -1;
         _items.Clear();
         _items.AddRange(state.Items);
-        (_typedNext, _typed, _held) = (state.TypedNext, null, null);
+        (_typedNext, _typed, _held, _lastEdit) = (state.TypedNext, null, null, null);
+        Selected = selected >= 0 ? _items[selected] : null;
+        ShowItems();
+    }
+
+    /// <summary>Puts a changed drawing in the place of the old one.</summary>
+    /// <param name="edit">When the last change was the same kind of small step, undo takes them back together.</param>
+    private void Change(Annotation item, Annotation changed, Edit? edit = null)
+    {
+        if (edit == null || _lastEdit != (item, edit.Value)) Remember();
+        _items[_items.IndexOf(item)] = changed;
+        if (Selected == item) Selected = changed;
+        if (edit is { } kind) _lastEdit = (changed, kind);
         ShowItems();
     }
 
     public void Undo()
     {
+        if (_retyped != null) CommitText();
         if (!_past.TryPop(out var state)) return;
         _future.Push(Now);
         Restore(state);
@@ -241,6 +303,7 @@ public sealed class AnnotationCanvas : Canvas
 
     public void Redo()
     {
+        if (_retyped != null) CommitText();
         if (!_future.TryPop(out var state)) return;
         _past.Push(Now);
         Restore(state);
@@ -248,16 +311,16 @@ public sealed class AnnotationCanvas : Canvas
 
     private void ShowItems()
     {
-        _layer.Show(_items);
+        _layer.Show([.. _items.Where(i => i != _retyped)]);
         ShowDraft();
         Changed?.Invoke();
     }
 
-    /// <summary>What's being drawn, or else the step or stamp that a click would place, or how thick the next line is.</summary>
+    /// <summary>What's being drawn, or else the step or stamp that a click would place, how thick the next line is, or what's selected.</summary>
     private void ShowDraft()
     {
-        if (ShowsNextItem) _layer.ShowDraft(0.65, Tool == Tool.Step ? new StepAnnotation(Pointer!.Value, NextNumber, Color, StepRadius) : new StampAnnotation(Pointer!.Value, Stamp, StampRadius));
-        else _layer.ShowDraft(1, _draft, Brush);
+        if (ShowsNextItem) _layer.ShowDraft(0.65, Tool == Tool.Step ? new StepAnnotation(Pointer!.Value, NextNumber, NextInk) : new StampAnnotation(Pointer!.Value, Stamp, NextInk));
+        else _layer.ShowDraft(1, _draft, Brush, Selected != null && _retyped == null ? new SelectionMarks(Selected, UiScale) : null);
     }
 
     /// <summary>The crosshair at the mouse, around a dot as thick as the next line. Not outside the part that shows drawings.</summary>
@@ -265,17 +328,30 @@ public sealed class AnnotationCanvas : Canvas
 
     private BrushTip? BrushAt(Point p) => Tool switch
     {
-        Tool.Arrow or Tool.Box or Tool.Line or Tool.Pen => new(p, LineWidth, Color, false, UiScale),
-        Tool.Highlighter => new(p, MarkerWidth, Color, true, UiScale),
+        Tool.Arrow or Tool.Box or Tool.Line or Tool.Pen => new(p, NextInk.Line, Color, false, UiScale),
+        Tool.Highlighter => new(p, NextInk.Marker, Color, true, UiScale),
         _ => null,
     };
 
-    // ---- Numbered steps and stamps ----
+    // ---- Changing what's drawn ----
 
-    /// <summary>The step or stamp under the mouse, or the one being dragged. Other tools draw over them instead.</summary>
-    public PlacedAnnotation? PointedItem => _held ?? (Pointer is { } p ? ItemAt(p) : null);
+    /// <summary>The drawing under the mouse, or the one being dragged. The tools that draw lines go over them instead.</summary>
+    public Annotation? PointedItem => _held ?? (Pointer is { } p && !IsTyping ? HandleAt(p) != null ? Selected : ItemAt(p) : null);
 
     private StepAnnotation? PointedStep => PointedItem as StepAnnotation;
+
+    /// <summary>The mouse cursor for what's under the mouse, or null when nothing is.</summary>
+    public Cursor? PointedCursor
+    {
+        get
+        {
+            if (PointedItem is not { } item) return null;
+            int? handle = _held != null ? _handle : HandleAt(Pointer!.Value);
+            if (handle is { } i) return Selection.CursorFor(item.Handles[i].Grip);
+            bool isMoving = _held != null && _held != _heldBefore;
+            return Tool == Tool.Text && !isMoving ? Cursors.IBeam : Cursors.Hand; // a click changes the text
+        }
+    }
 
     /// <summary>True while the canvas draws the mouse pointer itself, as the next step or stamp, or the next line's thickness.</summary>
     public bool ReplacesCursor => ShowsNextItem || Brush != null;
@@ -296,53 +372,93 @@ public sealed class AnnotationCanvas : Canvas
         }
     }
 
-    /// <summary>With no tool, steps and stamps can be moved. With one of them, only that kind.</summary>
-    private PlacedAnnotation? ItemAt(Point p) => Tool switch
+    /// <summary>With no tool, everything can be changed. With steps, stamps or text, only that kind.</summary>
+    private Annotation? ItemAt(Point p)
     {
-        Tool.None => _items.OfType<PlacedAnnotation>().LastOrDefault(s => s.Contains(p)),
-        Tool.Step => _items.OfType<StepAnnotation>().LastOrDefault(s => s.Contains(p)),
-        Tool.Stamp => _items.OfType<StampAnnotation>().LastOrDefault(s => s.Contains(p)),
-        _ => null,
-    };
+        IEnumerable<Annotation> items = Tool switch
+        {
+            Tool.None => _items,
+            Tool.Step => _items.OfType<StepAnnotation>(),
+            Tool.Stamp => _items.OfType<StampAnnotation>(),
+            Tool.Text => _items.OfType<TextAnnotation>(),
+            _ => [],
+        };
+        return items.LastOrDefault(i => i.Contains(p, 5 * UiScale));
+    }
+
+    /// <summary>The point of the selected drawing that a press would drag.</summary>
+    private int? HandleAt(Point p)
+    {
+        if (Selected is not { } item) return null;
+        double reach = Math.Min(8 * UiScale, Math.Max(item.Bounds.Width, item.Bounds.Height) / 4); // leaves room to grab a small one in between
+        var near = item.Handles.Select((h, i) => ((h.At - p).Length, Index: i)).Where(h => h.Length <= reach).ToList();
+        return near.Count == 0 ? null : near.Min().Index;
+    }
 
     /// <summary>The part that shows drawings.</summary>
     private Rect Limits => Clip?.Bounds ?? new Rect(0, 0, _picture.Width, _picture.Height);
 
-    private void MoveHeld(Point p)
+    private void MoveHeld(Point p, bool straight)
     {
         var by = p - _heldAt;
-        if (_held == _heldBefore)
-        {
-            if (by.Length < 3 * UiScale) return; // a click that slipped a little
-            Remember();
-        }
-        var limits = Limits;
-        var to = _heldBefore!.Center + by;
-        var moved = _heldBefore.MovedTo(new(Math.Clamp(to.X, limits.Left, limits.Right), Math.Clamp(to.Y, limits.Top, limits.Bottom)));
+        if (_held == _heldBefore && by.Length < 3 * UiScale) return; // a click that slipped a little
+        var moved = _handle is { } handle
+            ? _heldBefore!.Reshaped(handle, _heldBefore.Handles[handle].At + by, straight)
+            : _heldBefore!.MovedBy(KeepInside(_heldBefore, by));
+        if (moved.IsEmpty) return; // squeezed to nothing
+        if (_held == _heldBefore) Remember();
         _items[_items.IndexOf(_held!)] = moved;
+        if (Selected == _held) Selected = moved;
         _held = moved;
         ShowItems();
     }
 
+    /// <summary>The middle can't leave the part that shows drawings, or there would be nothing left to grab.</summary>
+    private Vector KeepInside(Annotation item, Vector by)
+    {
+        Rect limits = Limits, bounds = item.Bounds;
+        double x = bounds.X + bounds.Width / 2, y = bounds.Y + bounds.Height / 2;
+        return new(
+            Math.Clamp(by.X, Math.Min(0, limits.Left - x), Math.Max(0, limits.Right - x)),
+            Math.Clamp(by.Y, Math.Min(0, limits.Top - y), Math.Max(0, limits.Bottom - y)));
+    }
+
+    /// <summary>Moves the selected drawing by a few pixels.</summary>
+    public bool Nudge(int dx, int dy)
+    {
+        if (Selected is not { } item || _held != null) return false;
+        var by = KeepInside(item, new(dx, dy));
+        if (by.Length > 0) Change(item, item.MovedBy(by), Edit.Nudge);
+        return true;
+    }
+
     /// <summary>
-    /// Removes the step or stamp under the mouse. The steps that count on from it move up, so 1 2 3 4 without the 2 is
+    /// Removes the drawing under the mouse. The steps that count on from a step move up, so 1 2 3 4 without the 2 is
     /// 1 2 3. Numbers after a gap stay as they are, because that gap was made on purpose.
     /// </summary>
-    public bool EraseItem()
+    /// <param name="orSelected">When there's nothing under the mouse, remove the selected one.</param>
+    public bool EraseItem(bool orSelected = false)
     {
-        if (PointedItem is not { } item) return false;
+        if ((PointedItem ?? (orSelected ? Selected : null)) is not { } item) return false;
         Remember();
         _held = null;
         _items.Remove(item);
+        if (Selected == item) Selected = null;
         if (item is not StepAnnotation step) { ShowItems(); return true; }
         var taken = _items.OfType<StepAnnotation>().Select(s => s.Number).ToHashSet();
         int last = step.Number;
         if (!taken.Contains(last)) while (taken.Contains(last + 1)) last++;
         for (int i = 0; i < _items.Count; i++)
-            if (_items[i] is StepAnnotation s && s.Number > step.Number && s.Number <= last) _items[i] = s.Renumbered(s.Number - 1);
+            if (_items[i] is StepAnnotation s && s.Number > step.Number && s.Number <= last)
+            {
+                _items[i] = s.Renumbered(s.Number - 1);
+                if (Selected == s) Selected = _items[i];
+            }
         ShowItems();
         return true;
     }
+
+    // ---- Numbered steps and stamps ----
 
     /// <summary>
     /// Changes the number under the mouse, or else the next one. Digits typed quickly make one number. With stamps,
@@ -373,8 +489,7 @@ public sealed class AnnotationCanvas : Canvas
         else if (before.Number != number)
         {
             now = before.Renumbered(number);
-            Remember();
-            _items[_items.IndexOf(before)] = now;
+            Change(before, now);
         }
         _typed = (before, now, number, time);
         ShowItems();
@@ -383,9 +498,27 @@ public sealed class AnnotationCanvas : Canvas
 
     // ---- Typing ----
 
+    /// <summary>Opens a text that's already there, with its letters exactly where they were.</summary>
+    private void OpenEditor(TextAnnotation text)
+    {
+        _retyped = text;
+        OpenEditor(text.Origin, text.Ink!.Value, text.Text);
+        var off = text.Origin - FirstLetter(_editor!);
+        SetLeft(_editorFrame, GetLeft(_editorFrame) + off.X);
+        SetTop(_editorFrame, GetTop(_editorFrame) + off.Y);
+        _editor!.CaretIndex = text.Text.Length;
+        ShowItems(); // without the old one
+    }
+
     private void OpenEditor(Point p)
     {
-        double lineHeight = TextSize * TextAnnotation.Face.FontFamily.LineSpacing;
+        double lineHeight = NextInk.Text * TextAnnotation.Face.FontFamily.LineSpacing;
+        OpenEditor(new(Math.Round(p.X), Math.Round(p.Y - lineHeight / 2)), NextInk, "");
+        Changed?.Invoke();
+    }
+
+    private void OpenEditor(Point topLeft, Ink ink, string text)
+    {
         _editor = new TextBox
         {
             Template = (ControlTemplate)XamlReader.Parse(
@@ -394,10 +527,11 @@ public sealed class AnnotationCanvas : Canvas
             FontFamily = TextAnnotation.Face.FontFamily,
             FontWeight = TextAnnotation.Face.Weight,
             AcceptsReturn = true,
-            MinWidth = lineHeight * 1.5,
+            MinWidth = ink.Text * TextAnnotation.Face.FontFamily.LineSpacing * 1.5,
             FocusVisualStyle = null,
+            Text = text,
         };
-        StyleEditor();
+        StyleEditor(ink);
         _editorFrame = new Grid();
         _editorFrame.Children.Add(new Rectangle
         {
@@ -407,36 +541,50 @@ public sealed class AnnotationCanvas : Canvas
             Margin = new(-4 * UiScale, -2 * UiScale, -4 * UiScale, -2 * UiScale),
         });
         _editorFrame.Children.Add(_editor);
-        SetLeft(_editorFrame, Math.Round(p.X));
-        SetTop(_editorFrame, Math.Round(p.Y - lineHeight / 2));
+        SetLeft(_editorFrame, topLeft.X);
+        SetTop(_editorFrame, topLeft.Y);
         Children.Add(_editorFrame);
         UpdateLayout();
         _editor.Focus();
         Keyboard.Focus(_editor);
-        Changed?.Invoke();
     }
 
-    private void StyleEditor()
+    private void StyleEditor(Ink ink)
     {
         if (_editor == null) return;
-        var brush = new SolidColorBrush(Color);
+        _textInk = ink;
+        var brush = new SolidColorBrush(ink.Color);
         _editor.Foreground = _editor.CaretBrush = brush;
-        _editor.FontSize = TextSize;
+        _editor.FontSize = ink.Text;
+    }
+
+    /// <summary>Where the box really puts its first letter, so the text doesn't jump when it's opened or committed.</summary>
+    private Point FirstLetter(TextBox editor)
+    {
+        UpdateLayout();
+        var first = editor.GetRectFromCharacterIndex(0);
+        return editor.TranslatePoint(first.IsEmpty ? new Point() : first.TopLeft, this);
     }
 
     /// <summary>Turns what was typed into an annotation. Does nothing when no text box is open.</summary>
     public void CommitText()
     {
         if (_editor is not { } editor) return;
-        UpdateLayout();
-        // Where the box really put its first letter, so the text doesn't jump when it's committed.
-        var first = editor.GetRectFromCharacterIndex(0);
-        var origin = editor.TranslatePoint(first.IsEmpty ? new Point() : first.TopLeft, this);
-        var text = new TextAnnotation(origin, editor.Text.ReplaceLineEndings("\n").TrimEnd(), Color, editor.FontSize);
+        var old = _retyped;
+        var text = new TextAnnotation(old?.Origin ?? FirstLetter(editor), editor.Text.ReplaceLineEndings("\n").TrimEnd(), _textInk);
 
         Children.Remove(_editorFrame);
-        (_editor, _editorFrame) = (null, null);
-        if (text.IsEmpty) Changed?.Invoke(); else Add(text);
+        (_editor, _editorFrame, _retyped) = (null, null, null);
+        if (old == null) { if (text.IsEmpty) Changed?.Invoke(); else Add(text); }
+        else if (text.IsEmpty)
+        {
+            Remember();
+            _items.Remove(old);
+            if (Selected == old) Selected = null;
+            ShowItems();
+        }
+        else if (text.Text != old.Text || text.Ink != old.Ink) Change(old, text);
+        else ShowItems();
         TextClosed?.Invoke();
     }
 
@@ -460,7 +608,7 @@ public sealed class AnnotationCanvas : Canvas
             TextOptions.SetTextRenderingMode(this, TextRenderingMode.Grayscale); // the same as in the saved file
         }
 
-        public void ShowDraft(double opacity, params Annotation?[] drafts)
+        public void ShowDraft(double opacity, params Drawable?[] drafts)
         {
             _draft.Opacity = opacity;
             using var dc = _draft.RenderOpen();

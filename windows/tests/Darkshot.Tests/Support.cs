@@ -96,6 +96,7 @@ public static class Fake
         {
             Pixels = pixels,
             Origin = new(0, 0),
+            Windows = [new(90, 60, 900, 640), new(1480, 250, 1200, 760), new(0, 760, 1280, 40)],
             Monitors =
             [
                 new(left, left with { Height = 760 }, leftScale, true),

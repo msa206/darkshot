@@ -15,7 +15,10 @@ internal static class Drawing
     }
 }
 
-/// <summary>Darkens everything outside the selection and draws its frame, handles and size.</summary>
+/// <summary>
+/// Darkens everything outside the selection and draws its frame, handles and size. Before there's a selection, it lights
+/// up the window that a click would take.
+/// </summary>
 public sealed class SelectionLayer : FrameworkElement
 {
     private static readonly Brush Dim = Theme.Brush(0, 0, 0, 0x78), LightDim = Theme.Brush(0, 0, 0, 0x48);
@@ -27,28 +30,29 @@ public sealed class SelectionLayer : FrameworkElement
 
     public SelectionLayer() => IsHitTestVisible = false;
 
-    public void Show(PxRect? area, double scale, bool handles)
+    /// <summary>The window that a click would take.</summary>
+    public PxRect? Pointed { get; private set; }
+
+    public void Show(PxRect? area, double scale, bool handles, PxRect? pointed)
     {
-        (_area, _scale, _handles) = (area, scale, handles);
+        (_area, _scale, _handles, Pointed) = (area, scale, handles, pointed);
         InvalidateVisual();
     }
 
     protected override void OnRender(DrawingContext dc)
     {
+        double t = Math.Max(1, Math.Round(_scale));
         if (_area is not { } a)
         {
-            dc.DrawRectangle(LightDim, null, new Rect(RenderSize));
+            if (Pointed is not { } window) { dc.DrawRectangle(LightDim, null, new Rect(RenderSize)); return; }
+            DimAround(dc, LightDim, window);
+            // Inside the window, because many fill the whole screen.
+            dc.DrawRectangle(null, Theme.Pen(Theme.Accent, 2 * t), Rect.Inflate(window.ToRect(), -t, -t));
             return;
         }
 
-        double w = RenderSize.Width, h = RenderSize.Height;
-        dc.DrawRectangle(Dim, null, new Rect(0, 0, w, a.Y));
-        dc.DrawRectangle(Dim, null, new Rect(0, a.Bottom, w, Math.Max(0, h - a.Bottom)));
-        dc.DrawRectangle(Dim, null, new Rect(0, a.Y, a.X, a.Height));
-        dc.DrawRectangle(Dim, null, new Rect(a.Right, a.Y, Math.Max(0, w - a.Right), a.Height));
-
+        DimAround(dc, Dim, a);
         // The frame sits just outside, so every selected pixel stays visible.
-        double t = Math.Max(1, Math.Round(_scale));
         var frame = new Rect(a.X - t / 2, a.Y - t / 2, a.Width + t, a.Height + t);
         dc.DrawRectangle(null, Theme.Pen(Theme.Accent, t), frame);
         frame.Inflate(t, t);
@@ -73,6 +77,15 @@ public sealed class SelectionLayer : FrameworkElement
         // On a selection narrower than the label, grow to the left: the toolbar is on the right.
         double left = Math.Max(0, Math.Min(a.X, a.Right - width));
         Drawing.Pill(dc, label, above ? new Point(left, a.Y - gap - height) : new Point(a.X + gap, a.Y + gap), _scale);
+    }
+
+    private void DimAround(DrawingContext dc, Brush dim, PxRect a)
+    {
+        double w = RenderSize.Width, h = RenderSize.Height;
+        dc.DrawRectangle(dim, null, new Rect(0, 0, w, a.Y));
+        dc.DrawRectangle(dim, null, new Rect(0, a.Bottom, w, Math.Max(0, h - a.Bottom)));
+        dc.DrawRectangle(dim, null, new Rect(0, a.Y, a.X, a.Height));
+        dc.DrawRectangle(dim, null, new Rect(a.Right, a.Y, Math.Max(0, w - a.Right), a.Height));
     }
 }
 

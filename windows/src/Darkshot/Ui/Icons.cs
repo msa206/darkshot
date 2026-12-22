@@ -8,6 +8,7 @@ namespace Darkshot;
 /// </summary>
 public static class Icons
 {
+    public static readonly Geometry Select = Make("M4.037 4.688a.495 .495 0 0 1 .651 -.651l16 6.5a.5 .5 0 0 1 -.063 .947l-6.124 1.58a2 2 0 0 0 -1.438 1.435l-1.579 6.126a.5 .5 0 0 1 -.947 .063z");
     public static readonly Geometry Arrow = Make("M13 5H19V11 M19 5L5 19");
     public static readonly Geometry Box = Make("M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-12a2 2 0 0 1 2 -2z");
     public static readonly Geometry Line = Make("M20 4 4 20");
@@ -20,6 +21,7 @@ public static class Icons
     public static readonly Geometry Undo = Make("M9 14 4 9l5 -5 M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1 -5.5 5.5H11");
     public static readonly Geometry Redo = Make("M15 14l5 -5 -5 -5 M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13");
     public static readonly Geometry Scroll = Make("M5 3.5H19 M6.5 8.5l5.5 5.5 5.5 -5.5 M6.5 15l5.5 5.5 5.5 -5.5");
+    public static readonly Geometry Record = Make("M16 13l5.223 3.482a.5 .5 0 0 0 .777 -.416V7.87a.5 .5 0 0 0 -.752 -.432L16 10.5 M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2z");
     public static readonly Geometry GrabText = Make("M3 7V5a2 2 0 0 1 2 -2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1 -2 2h-2 M7 21H5a2 2 0 0 1 -2 -2v-2 M7 8h8 M7 12h10 M7 16h6");
     public static readonly Geometry Path = Make("M10 13a5 5 0 0 0 7.54 .54l3 -3a5 5 0 0 0 -7.07 -7.07l-1.72 1.71 M14 11a5 5 0 0 0 -7.54 -.54l-3 3a5 5 0 0 0 7.07 7.07l1.71 -1.71");
     public static readonly Geometry Save = Make("M15.2 3a2 2 0 0 1 1.4 .6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1 -2 2H5a2 2 0 0 1 -2 -2V5a2 2 0 0 1 2 -2z M17 21v-7a1 1 0 0 0 -1 -1H8a1 1 0 0 0 -1 1v7 M7 3v4a1 1 0 0 0 1 1h7");

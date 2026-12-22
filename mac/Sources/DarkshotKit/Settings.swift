@@ -10,9 +10,15 @@ final class Settings: ObservableObject {
     @Published var screenshotKey: Hotkey? { didSet { save(screenshotKey, "screenshotKey") } }
     /// A second key for the same thing.
     @Published var screenshotKey2: Hotkey? { didSet { save(screenshotKey2, "screenshotKey2") } }
+    /// Opens the last screenshot again, to change it.
+    @Published var reopenKey: Hotkey? { didSet { save(reopenKey, "reopenKey") } }
     @Published var grabTextKey: Hotkey? { didSet { save(grabTextKey, "grabTextKey") } }
     @Published var pickColorKey: Hotkey? { didSet { save(pickColorKey, "pickColorKey") } }
     @Published var rulerKey: Hotkey? { didSet { save(rulerKey, "rulerKey") } }
+    /// Starts recording a GIF, and stops it.
+    @Published var recordKey: Hotkey? { didSet { save(recordKey, "recordKey") } }
+    /// Opens a screenshot with the screen on the left already selected. The next screen is the same keys with 2, and so on.
+    @Published var screenKey: Hotkey? { didSet { save(screenKey, "screenKey") } }
 
     @Published var folder: URL { didSet { store.set(folder.path, forKey: "folder") } }
     /// Also save a file when a screenshot is only copied.
@@ -25,9 +31,12 @@ final class Settings: ObservableObject {
         // ⌘⇧2 sits next to the Mac's own ⌘⇧3, 4 and 5. ⌃⇧Z is in the same spot as Win+Shift+Z on Windows.
         screenshotKey = Self.hotkey(store, "screenshotKey", Hotkey(keyCode: kVK_ANSI_2, [.command, .shift], "2"))
         screenshotKey2 = Self.hotkey(store, "screenshotKey2", Hotkey(keyCode: kVK_ANSI_Z, [.control, .shift], "Z"))
+        reopenKey = Self.hotkey(store, "reopenKey", Hotkey(keyCode: kVK_ANSI_Z, [.control, .option], "Z"))
         grabTextKey = Self.hotkey(store, "grabTextKey", Hotkey(keyCode: kVK_ANSI_T, [.control, .shift], "T"))
         pickColorKey = Self.hotkey(store, "pickColorKey", Hotkey(keyCode: kVK_ANSI_C, [.control, .shift], "C"))
         rulerKey = Self.hotkey(store, "rulerKey", Hotkey(keyCode: kVK_ANSI_R, [.control, .shift], "R"))
+        recordKey = Self.hotkey(store, "recordKey", Hotkey(keyCode: kVK_ANSI_G, [.control, .shift], "G"))
+        screenKey = Self.hotkey(store, "screenKey", Hotkey(keyCode: kVK_ANSI_1, [.control, .option], "1"))
         folder = store.string(forKey: "folder").map { URL(fileURLWithPath: $0, isDirectory: true) } ?? Self.defaultFolder
         saveEverything = store.object(forKey: "saveEverything") as? Bool ?? true
         ink = store.string(forKey: "ink").flatMap(RGB.init(hex:)) ?? Theme.inks[0].color

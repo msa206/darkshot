@@ -13,6 +13,7 @@ public partial class SettingsWindow : Window
     private readonly Settings _settings;
     private readonly Func<Hotkey, bool> _isActive;
     private readonly List<(HotkeyBox[] Boxes, TextBlock Warning)> _rows = [];
+    private readonly HotkeyBox _screens;
 
     /// <param name="isActive">Whether a hotkey works, or another app is holding it.</param>
     public SettingsWindow(Settings settings, Func<Hotkey, bool> isActive)
@@ -21,9 +22,16 @@ public partial class SettingsWindow : Window
         InitializeComponent();
 
         AddHotkeys("Take a screenshot", (settings.ScreenshotHotkey, v => settings.ScreenshotHotkey = v), (settings.ScreenshotHotkey2, v => settings.ScreenshotHotkey2 = v));
+        AddHotkeys("Open the last screenshot again", (settings.ReopenHotkey, v => settings.ReopenHotkey = v));
         AddHotkeys("Copy text from the screen", (settings.GrabTextHotkey, v => settings.GrabTextHotkey = v));
         AddHotkeys("Pick a color", (settings.PickColorHotkey, v => settings.PickColorHotkey = v));
         AddHotkeys("Ruler", (settings.RulerHotkey, v => settings.RulerHotkey = v));
+        var (_, recording) = AddHotkeys("Record a GIF", (settings.RecordHotkey, v => settings.RecordHotkey = v));
+        recording.Children.Insert(1, new TextBlock { Text = "The same keys stop it.", Style = (Style)FindResource("Note") });
+        var (screens, label) = AddHotkeys("Take a screenshot of one screen", (settings.ScreenHotkey, v => settings.ScreenHotkey = v));
+        _screens = screens[0];
+        _screens.Numbers = MonitorInfo.All().Count;
+        label.Children.Insert(1, new TextBlock { Text = "Opens with that screen selected. 1 is the one on the left.", Style = (Style)FindResource("Note") });
 
         FolderText.Text = settings.SaveFolder;
         ChangeFolder.Click += (_, _) => PickFolder();
@@ -60,18 +68,20 @@ public partial class SettingsWindow : Window
         Process.Start(new ProcessStartInfo(folder) { UseShellExecute = true });
     }
 
-    /// <summary>Marks the hotkeys another app is holding.</summary>
+    /// <summary>Marks the hotkeys another app is holding. Also call it when a monitor comes or goes.</summary>
     public void RefreshHotkeys()
     {
+        _screens.Numbers = MonitorInfo.All().Count;
         foreach (var (boxes, warning) in _rows)
         {
-            var blocked = boxes.Where(b => !b.IsRecording && !b.Value.IsNone && !_isActive(b.Value)).Select(b => b.Value.Display).ToList();
+            var blocked = boxes.Where(b => !b.IsRecording).SelectMany(b => b.Hotkeys).Where(h => !_isActive(h)).Select(h => h.Display).ToList();
             warning.Text = blocked.Count == 0 ? "" : $"Another app is using {string.Join(" and ", blocked)}. It starts working when that app closes.";
             warning.Visibility = blocked.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
     }
 
-    private void AddHotkeys(string label, params (string Value, Action<string> Set)[] keys)
+    /// <returns>The boxes, and what's on the left, to add a line to.</returns>
+    private (HotkeyBox[] Boxes, StackPanel Label) AddHotkeys(string label, params (string Value, Action<string> Set)[] keys)
     {
         var row = new DockPanel { Margin = new(0, 12, 0, 0) };
         var warning = new TextBlock { Style = (Style)FindResource("Note"), Foreground = Theme.Warning };
@@ -85,7 +95,7 @@ public partial class SettingsWindow : Window
             box.Changed += hotkey =>
             {
                 // The same keys can't do two things, so the old owner gives them up.
-                foreach (var other in _rows.SelectMany(r => r.Boxes).Where(b => b != box && !hotkey.IsNone && b.Value == hotkey)) other.Clear();
+                foreach (var other in _rows.SelectMany(r => r.Boxes).Where(b => b != box && b.Hotkeys.Intersect(box.Hotkeys).Any())) other.Clear();
                 set(hotkey.ToString());
                 Changed?.Invoke();
                 RefreshHotkeys();
@@ -96,9 +106,11 @@ public partial class SettingsWindow : Window
         }
         DockPanel.SetDock(right, Dock.Right);
         row.Children.Add(right);
-        row.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = label }, warning } });
+        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = label }, warning } };
+        row.Children.Add(left);
         HotkeyRows.Children.Add(row);
         _rows.Add(([.. boxes], warning));
+        return ([.. boxes], left);
     }
 
     private void PickFolder()

@@ -1,8 +1,8 @@
 import AppKit
 
-enum OverlayMode { case screenshot, grabText, pickColor, ruler }
+enum OverlayMode { case screenshot, grabText, pickColor, ruler, record }
 
-enum OverlayAction { case cancel, copy, save, copyPath, grabText, scroll, pickColor, measure }
+enum OverlayAction { case cancel, copy, save, copyPath, grabText, scroll, record, pickColor, measure }
 
 struct OverlayResult {
     let action: OverlayAction
@@ -24,12 +24,16 @@ final class OverlayView: NSView {
     let picture: PixelBuffer
     let drawing: Drawing
     private let scale: CGFloat
+    /// The windows in the picture, the one in front first.
+    private let windows: [PxRect]
     private(set) var mode: OverlayMode
     private(set) var area: PxRect?
 
     var onFinish: (OverlayResult) -> Void = { _ in }
     /// A selection started here, so other screens can drop theirs.
     var onSelect: () -> Void = {}
+    /// True when another screen has the selection. A click here lets go of it, instead of taking a window.
+    var isSelectedElsewhere: () -> Bool = { false }
     /// A key switched the mode here, so other screens can follow.
     var onSwitch: (OverlayMode) -> Void = { _ in }
 
@@ -37,7 +41,8 @@ final class OverlayView: NSView {
     private(set) var tools: ToolStrip!
     private(set) var actions: ActionStrip!
     let magnifier: MagnifierView
-    private let selection = SelectionView(), ruler = RulerView(), hint = HintView(), tip = TipView()
+    let selection = SelectionView()
+    private let ruler = RulerView(), hint = HintView(), tip = TipView()
     private let palette: Palette
 
     private var drag = Drag.none
@@ -55,8 +60,8 @@ final class OverlayView: NSView {
     private var cursorSetAt = Date.distantPast
 
     /// - Parameter scale: picture pixels per point.
-    init(picture: PixelBuffer, scale: CGFloat, mode: OverlayMode, ink: RGB) {
-        (self.picture, self.scale, self.mode) = (picture, scale, mode)
+    init(picture: PixelBuffer, scale: CGFloat, mode: OverlayMode, ink: RGB, windows: [PxRect] = []) {
+        (self.picture, self.scale, self.mode, self.windows) = (picture, scale, mode, windows)
         beforeColor = mode == .pickColor ? nil : mode
         drawing = Drawing(picture: picture, ink: ink, scale: scale)
         canvas = CanvasView(drawing)
@@ -67,7 +72,7 @@ final class OverlayView: NSView {
         layer?.masksToBounds = true
 
         tools = ToolStrip(drawing, vertical: true) { [weak self] in self?.togglePalette() }
-        actions = ActionStrip([.scroll, .grabText, .copyPath, .save, .copy, .cancel]) { [weak self] in self?.choose($0) }
+        actions = ActionStrip([.scroll, .record, .grabText, .copyPath, .save, .copy, .cancel]) { [weak self] in self?.choose($0) }
         let background = OverlayLayerView(frame: bounds)
         background.layer?.contents = picture.cgImage()
         background.layer?.contentsGravity = .resize
@@ -102,6 +107,25 @@ final class OverlayView: NSView {
 
     private func takeKeyboard() { window?.makeFirstResponder(self) }
 
+    /// The modes that pick a part of the screen.
+    private var isShooting: Bool { mode == .screenshot || mode == .grabText || mode == .record }
+
+    /// What happens as soon as something is selected, in the modes that don't wait for more.
+    private var whenSelected: OverlayAction? {
+        switch mode {
+        case .grabText: .grabText
+        case .record: .record
+        case .screenshot, .pickColor, .ruler: nil
+        }
+    }
+
+    /// Goes back to a screenshot that was finished before: the same selection, with its drawings.
+    func restore(_ area: PxRect, _ items: [Annotation]) {
+        self.area = area
+        drawing.load(items)
+        setMode(.screenshot)
+    }
+
     func setMode(_ mode: OverlayMode) {
         canvas.commitTyping()
         drawing.cancelDraft()
@@ -111,11 +135,21 @@ final class OverlayView: NSView {
         measured = nil
         if mode == .screenshot && area != nil { hint.isHidden = true } else { showHint() }
         refresh()
+        if mode == .record && area != nil { finish(.record) } // the recording hotkey, with the area already selected
     }
 
     private func switchMode(_ mode: OverlayMode) {
         setMode(mode)
         onSwitch(mode)
+    }
+
+    /// Selects the whole screen, for ⌘A and the screens' own hotkeys.
+    func selectAll() {
+        onSelect()
+        area = picture.bounds
+        if let action = whenSelected { finish(action); return }
+        hint.isHidden = true
+        refresh()
     }
 
     func clearSelection() {
@@ -202,11 +236,12 @@ final class OverlayView: NSView {
         grip = mode == .screenshot ? area.map { Selection.hitTest($0, p, reach: 7 * scale) } ?? [] : []
         let isDrawing = area != nil && drawing.tool != nil
         updatePointer()
-        if drawing.pointedItem != nil && (isDrawing || clicks == 1) {
-            drawing.press(cursor.center)
-            drag = .draw
+        if drawing.pointedItem != nil {
+            drawing.press(cursor.center, clicks: clicks)
+            drag = canvas.isTyping ? .none : .draw
         } else if grip.isEdge || grip == .inside && !isDrawing, let area {
             if grip == .inside && clicks == 2 { choose(.copy); return }
+            drawing.selected = nil
             (drag, areaAtPress) = (.adjust, area)
         } else if isDrawing, let tool = drawing.tool {
             if tool.isSingleClick && grip != .inside { return } // it would land outside the picture
@@ -242,12 +277,11 @@ final class OverlayView: NSView {
         drag = .none
         switch ended {
         case .draw: drawing.release(cursor.center, straight: straight)
-        case .select where !isRealDrag:
-            area = nil
-            showHint()
-        case .select where mode == .grabText:
-            finish(.grabText)
-            return
+        case .select:
+            if !isRealDrag { // a click takes the window under it, or clears the selection
+                if isSelectedElsewhere() { onSelect() } else { area = area == nil ? windowHere : nil }
+            }
+            if area == nil { showHint() } else if let action = whenSelected { finish(action); return }
         case .measure where isRealDrag: measured = .spanning(anchor, cursor)
         case .measure:
             finish(.measure, value: sizeText(measured ?? measureHere()))
@@ -261,12 +295,12 @@ final class OverlayView: NSView {
         if mode == .ruler {
             tolerance = max(0, min(120, tolerance + direction * 4))
             refresh()
-        } else if area != nil && drawing.tool != .pixelate { // its blocks have one size
+        } else if area != nil && drawing.hasSize {
             drawing.size += direction
         }
     }
 
-    /// Right click: erase a numbered step or a stamp. Anywhere else it's a step back.
+    /// Right click: erase the drawing under the mouse. Anywhere else it's a step back.
     func rightClick(at p: CGPoint) {
         if drag == .none && !isOnToolbar {
             cursor = pixel(p)
@@ -275,10 +309,11 @@ final class OverlayView: NSView {
         if drawing.eraseItem() { refresh() } else { stepBack() }
     }
 
-    /// Put the tool away, then the selection, then close.
+    /// Put the tool away, let go of the selected drawing, then clear the selection, then close.
     func stepBack() {
         if canvas.isTyping { canvas.commitTyping() }
         else if drawing.tool != nil { drawing.tool = nil }
+        else if drawing.selected != nil { drawing.selected = nil }
         else if measured != nil { measured = nil; refresh() }
         else if area != nil && mode == .screenshot { area = nil; showHint(); refresh() }
         else { finish(.cancel) }
@@ -298,9 +333,14 @@ final class OverlayView: NSView {
         return pressKey(event)
     }
 
-    override func keyDown(with event: NSEvent) { if !pressKey(event) { super.keyDown(with: event) } }
+    /// A key that needs a selection, when this screen has none. Returns whether another screen used it.
+    var onKeyWithoutSelection: (NSEvent) -> Bool = { _ in false }
 
-    private func pressKey(_ event: NSEvent) -> Bool {
+    override func keyDown(with event: NSEvent) {
+        if !pressKey(event) && !(area == nil && onKeyWithoutSelection(event)) { super.keyDown(with: event) }
+    }
+
+    func pressKey(_ event: NSEvent) -> Bool {
         pressKey(code: event.keyCode, character: event.charactersIgnoringModifiers?.lowercased().first, event.modifierFlags.intersection([.command, .shift, .option, .control]), isRepeat: event.isARepeat)
     }
 
@@ -309,10 +349,11 @@ final class OverlayView: NSView {
         if code == 53 { // Esc
             if !palette.isHidden { palette.isHidden = true }
             else if drag == .draw { drawing.cancelDraft(); drag = .none; refresh() }
+            else if drawing.selected != nil { drawing.selected = nil }
             else { finish(.cancel) }
             return true
         }
-        if let arrow = [123: (-1, 0), 124: (1, 0), 125: (0, 1), 126: (0, -1)][code] { nudge(arrow.0, arrow.1, mods); return true }
+        if let arrow = Shortcuts.arrow(code, mods) { nudge(arrow.x, arrow.y, mods); return true }
         if mods.isEmpty && character == "c" {
             if isRepeat { return true } // holding it down would flip back and forth
             if mode != .pickColor { switchMode(.pickColor) } else if let beforeColor { switchMode(beforeColor) }
@@ -322,30 +363,24 @@ final class OverlayView: NSView {
         if mode == .ruler && mods == .command && character == "c" { finish(.measure, value: sizeText(measured ?? measureHere())); return true }
         if mode == .pickColor || mode == .ruler { return false }
 
-        if mods == .command && character == "a" {
-            onSelect()
-            area = picture.bounds
-            if mode == .grabText { finish(.grabText); return true }
-            hint.isHidden = true
-            refresh()
-            return true
-        }
+        if mods == .command && character == "a" { selectAll(); return true }
         guard area != nil else { return false }
         if mods.isEmpty && character == "s" { choose(.scroll); return true }
+        if mods.isEmpty && character == "f" { choose(.record); return true }
         if let action = Shortcuts.action(code: code, character: character, mods) { choose(action); return true }
         return Shortcuts.edit(code: code, character, mods, drawing, isRepeat: isRepeat)
     }
 
-    /// Arrows move the selection, with Shift they resize it, and with ⌘ they go 10 pixels at a time.
+    /// Arrows move the selected drawing or else the selection, and with Shift they resize the selection.
     private func nudge(_ x: Int, _ y: Int, _ mods: NSEvent.ModifierFlags) {
-        let step = mods.contains(.command) ? 10 : 1
+        if drag == .none, mode == .screenshot, !mods.contains(.shift), drawing.nudge(x, y) { return }
         if let area, drag == .none, mode == .screenshot {
             let grip: Grip = !mods.contains(.shift) ? .inside : x != 0 ? .right : .bottom
-            self.area = Selection.adjust(area, grip, dx: x * step, dy: y * step, limits: picture.bounds)
+            self.area = Selection.adjust(area, grip, dx: x, dy: y, limits: picture.bounds)
             refresh()
         } else if let window, let primary = NSScreen.screens.first {
             // Aim by single pixels. The mouse is placed in desktop coordinates, which count from the top of the main screen.
-            let p = CGPoint(x: (CGFloat(cursor.x + x * step) + 0.5) / scale, y: (CGFloat(cursor.y + y * step) + 0.5) / scale)
+            let p = CGPoint(x: (CGFloat(cursor.x + x) + 0.5) / scale, y: (CGFloat(cursor.y + y) + 0.5) / scale)
             let onScreen = window.convertPoint(toScreen: convert(p, to: nil))
             CGWarpMouseCursorPosition(CGPoint(x: onScreen.x, y: primary.frame.maxY - onScreen.y))
             move(to: CGPoint(x: p.x * scale, y: p.y * scale), straight: false)
@@ -369,13 +404,13 @@ final class OverlayView: NSView {
     // MARK: Showing the state
 
     private func refresh() {
-        let isShooting = mode == .screenshot || mode == .grabText
         let isReady = mode == .screenshot && area != nil && drag != .select
 
         selection.isHidden = !isShooting
         canvas.isHidden = !isShooting || area == nil
         canvas.clip = area?.cgRect
-        if isShooting { selection.show(area.map(points), size: area.map(sizeLabel) ?? "", handles: isReady) }
+        drawing.limits = area?.cgRect
+        if isShooting { selection.show(area.map(points), size: area.map(sizeLabel) ?? "", handles: isReady, pointed: pointedWindow.map(points)) }
 
         let showStrips = isReady && drag != .adjust
         tools.isHidden = !showStrips
@@ -433,8 +468,9 @@ final class OverlayView: NSView {
 
     private func showHint() {
         switch mode {
-        case .screenshot: hint.show([("Drag", "select"), ("⌘A", "whole screen"), ("C", "pick a color"), ("M", "measure"), ("Esc", "close")])
-        case .grabText: hint.show([("Drag", "over the text to copy it"), ("Esc", "close")])
+        case .screenshot: hint.show([("Drag", "select"), ("Click", "take a window"), ("⌘A", "whole screen"), ("C", "pick a color"), ("M", "measure"), ("Esc", "close")])
+        case .grabText: hint.show([("Drag", "over the text to copy it"), ("Click", "all the text in a window"), ("Esc", "close")])
+        case .record: hint.show([("Drag", "over what to record"), ("Click", "record a window"), ("⌘A", "whole screen"), ("Esc", "close")])
         case .pickColor where beforeColor != nil: hint.show([("Click", "copy the color"), ("C", "go back"), ("Esc", "close")])
         case .pickColor: hint.show([("Click", "copy the color"), ("Esc", "close")])
         case .ruler: hint.show([("Click", "copy the size"), ("Drag", "measure a box"), ("Scroll", "edge sensitivity"), ("Esc", "close")])
@@ -470,24 +506,29 @@ final class OverlayView: NSView {
             NSCursor.arrow.set()
             cursorSetAt = Date()
         }
-        if drawing.pointedItem != nil { (drag == .draw ? NSCursor.closedHand : .pointingHand).set(); return }
+        if let pointed = canvas.pointedCursor { pointed.set(); return }
         if drawing.replacesCursor { NSCursor.invisible.set(); return }
-        guard mode == .screenshot, let area, drag != .select, drag != .draw else { NSCursor.crosshair.set(); return }
+        guard mode == .screenshot, let area, drag != .select, drag != .draw else { Crosshair.cursor.set(); return }
         let held = drag == .adjust ? grip : Selection.hitTest(area, cursor.center, reach: 7 * scale)
         switch held {
-        case .left, .right: NSCursor.resizeLeftRight.set()
-        case .top, .bottom: NSCursor.resizeUpDown.set()
-        case [.left, .top], [.right, .bottom]: NSCursor.resizeDiagonally(fallingRight: true).set()
-        case [.right, .top], [.left, .bottom]: NSCursor.resizeDiagonally(fallingRight: false).set()
         case .inside where drawing.tool == nil: (drag == .adjust ? NSCursor.closedHand : .openHand).set()
         case .inside where drawing.tool == .text: NSCursor.iBeam.set()
-        default: NSCursor.crosshair.set()
+        default: (NSCursor.resizing(held) ?? Crosshair.cursor).set()
         }
     }
 
     // MARK: Helpers
 
     private var isRealDrag: Bool { CGFloat(max(abs(cursor.x - anchor.x), abs(cursor.y - anchor.y))) >= 4 * scale }
+
+    /// The window that a click would take.
+    private var windowHere: PxRect? {
+        guard area == nil, hasMouse, isShooting, !isSelectedElsewhere() else { return nil }
+        return windows.first { $0.contains(cursor) }
+    }
+
+    /// The window that's lit up now. None while the mouse is on a toolbar.
+    var pointedWindow: PxRect? { isOnToolbar ? nil : windowHere }
 
     private func measureHere() -> PxRect { EdgeFinder.measure(picture, at: cursor, tolerance: tolerance) }
     private func sizeText(_ r: PxRect) -> String { "\(r.width) x \(r.height)" }
@@ -502,7 +543,7 @@ final class OverlayView: NSView {
     }
 }
 
-/// The keys that work the same in the overlay and in the scrolling capture editor.
+/// The keys that work the same in the overlay and in the editor.
 @MainActor
 enum Shortcuts {
     static func action(code: UInt16, character: Character?, _ mods: NSEvent.ModifierFlags) -> OverlayAction? {
@@ -516,25 +557,28 @@ enum Shortcuts {
         }
     }
 
+    /// How far an arrow key goes: a pixel, or 10 with ⌘. Nil for any other key.
+    static func arrow(_ code: UInt16, _ mods: NSEvent.ModifierFlags) -> (x: Int, y: Int)? {
+        let step = mods.contains(.command) ? 10 : 1
+        switch code {
+        case 123: return (-step, 0)
+        case 124: return (step, 0)
+        case 125: return (0, step)
+        case 126: return (0, -step)
+        default: return nil
+        }
+    }
+
     /// Undo, redo, the one-letter tool keys, and the keys for numbered steps and stamps.
     static func edit(code: UInt16, _ character: Character?, _ mods: NSEvent.ModifierFlags, _ drawing: Drawing, isRepeat: Bool) -> Bool {
         if character == "z" && mods == .command { drawing.undo(); return true }
         if character == "z" && mods == [.command, .shift] { drawing.redo(); return true }
         guard mods.isEmpty else { return false }
-        if code == 51 || code == 117 { return drawing.eraseItem() } // both delete keys
+        if code == 51 || code == 117 { return drawing.eraseItem(orSelected: true) } // both delete keys
         if let character, let digit = Int(String(character)) { return isRepeat || drawing.typeDigit(digit) }
+        if character == "v" { drawing.tool = nil; return true }
         guard let tool = Tool.allCases.first(where: { $0.key == character }) else { return false }
         drawing.toggle(tool)
         return true
-    }
-}
-
-extension NSCursor {
-    static let invisible = NSCursor(image: NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in true }, hotSpot: NSPoint(x: 8, y: 8))
-
-    /// The diagonal resize cursors only became public in macOS 15. Before that, the crosshair has to do.
-    static func resizeDiagonally(fallingRight: Bool) -> NSCursor {
-        if #available(macOS 15, *) { return .frameResize(position: fallingRight ? .topLeft : .topRight, directions: .all) }
-        return .crosshair
     }
 }

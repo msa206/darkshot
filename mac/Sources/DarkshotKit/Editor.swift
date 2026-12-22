@@ -1,6 +1,7 @@
 import AppKit
 
-/// Shows a scrolling capture, which is too tall for the overlay, with the same tools and shortcuts.
+/// The same tools and shortcuts in a window, for a picture that can't be shown where it was taken: a scrolling capture is
+/// too tall, and the screens may have changed before a screenshot is opened again.
 @MainActor
 final class Editor: NSObject, NSWindowDelegate {
     private let picture: PixelBuffer, scale: CGFloat
@@ -12,20 +13,22 @@ final class Editor: NSObject, NSWindowDelegate {
 
     /// - Parameters:
     ///   - scale: picture pixels per point, so that 100% looks like the original.
+    ///   - items: what's already drawn on it.
     ///   - onFinish: called once. Closing the window counts as Cancel.
-    init(_ picture: PixelBuffer, scale: CGFloat, ink: RGB, onFinish: @escaping (OverlayResult) -> Void) {
+    init(_ picture: PixelBuffer, scale: CGFloat, ink: RGB, items: [Annotation] = [], onFinish: @escaping (OverlayResult) -> Void) {
         (self.picture, self.scale, self.onFinish) = (picture, scale, onFinish)
         drawing = Drawing(picture: picture, ink: ink, scale: scale)
         page = PageView(drawing, scale: scale)
+        drawing.load(items)
         let screen = NSScreen.withMouse.visibleFrame
-        let size = CGSize(width: max(880, min(page.frame.width + 60, screen.width * 0.9)), height: screen.height * 0.88)
+        let size = CGSize(width: max(920, min(page.frame.width + 60, screen.width * 0.9)), height: screen.height * 0.88)
         window = NSWindow(contentRect: CGRect(x: screen.midX - size.width / 2, y: screen.midY - size.height / 2, width: size.width, height: size.height),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
 
-        window.title = "Scrolling capture, \(picture.width) × \(picture.height)"
+        window.title = "Screenshot, \(picture.width) × \(picture.height)"
         window.isReleasedWhenClosed = false
-        window.minSize = CGSize(width: 860, height: 320) // room for the toolbar with the stamps open
+        window.minSize = CGSize(width: 900, height: 320) // room for the toolbar with the stamps open
         window.appearance = NSAppearance(named: .darkAqua)
         window.delegate = self
 
@@ -138,9 +141,13 @@ private final class EditorRoot: NSView {
     private func press(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .shift, .option, .control]), character = event.charactersIgnoringModifiers?.lowercased().first
         if event.keyCode == 53 {
-            if !palette.isHidden { palette.isHidden = true } else if !drawing.cancelDraft() { onClose() }
+            if !palette.isHidden { palette.isHidden = true }
+            else if drawing.cancelDraft() { page.resetCursor() }
+            else if drawing.selected != nil { drawing.selected = nil }
+            else { onClose() }
             return true
         }
+        if let arrow = Shortcuts.arrow(event.keyCode, mods) { return drawing.nudge(arrow.x, arrow.y) }
         if let action = Shortcuts.action(code: event.keyCode, character: character, mods) { choose(action); return true }
         return Shortcuts.edit(code: event.keyCode, character, mods, drawing, isRepeat: event.isARepeat)
     }
@@ -200,7 +207,8 @@ private final class PageView: NSView {
     override func mouseDown(with event: NSEvent) {
         if canvas.isTyping { canvas.commitTyping(); return }
         onTakeKeyboard()
-        if drawing.tool == .text { canvas.startTyping(at: pixel(event)) } else { drawing.press(pixel(event)) }
+        point(at: pixel(event))
+        if drawing.tool == .text && drawing.pointedItem == nil { canvas.startTyping(at: pixel(event)) } else { drawing.press(pixel(event), clicks: event.clickCount) }
         resetCursor()
         if !canvas.isTyping { cursor.set() } // the cursor areas wait until the button is up
     }
@@ -232,9 +240,9 @@ private final class PageView: NSView {
     }
 
     private var cursor: NSCursor {
-        if drawing.pointedItem != nil { return .pointingHand }
+        if let pointed = canvas.pointedCursor { return pointed }
         if drawing.replacesCursor { return .invisible }
-        return drawing.tool == nil ? .arrow : drawing.tool == .text ? .iBeam : .crosshair
+        return drawing.tool == nil ? .arrow : drawing.tool == .text ? .iBeam : Crosshair.cursor
     }
 
     override func resetCursorRects() { addCursorRect(visibleRect, cursor: cursor) }

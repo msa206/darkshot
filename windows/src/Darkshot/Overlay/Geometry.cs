@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Input;
 
 namespace Darkshot;
 
@@ -55,6 +56,16 @@ public static class Selection
         else if (p.Y >= area.Bottom - inY) grip |= Grip.Bottom;
         return grip == Grip.None ? Grip.Inside : grip;
     }
+
+    /// <summary>The mouse cursor over a grip. Inside means it goes any way.</summary>
+    public static Cursor CursorFor(Grip grip) => grip switch
+    {
+        Grip.Left or Grip.Right => Cursors.SizeWE,
+        Grip.Top or Grip.Bottom => Cursors.SizeNS,
+        Grip.Left | Grip.Top or Grip.Right | Grip.Bottom => Cursors.SizeNWSE,
+        Grip.Right | Grip.Top or Grip.Left | Grip.Bottom => Cursors.SizeNESW,
+        _ => Cursors.SizeAll,
+    };
 
     /// <summary>The selection after dragging a grip by (dx, dy). Dragging an edge past the opposite one flips it.</summary>
     public static PxRect Adjust(PxRect start, Grip grip, int dx, int dy, PxRect limits)

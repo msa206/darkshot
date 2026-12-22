@@ -49,7 +49,7 @@
             <CheckBox x:Name="SaveEverything" DockPanel.Dock="Right" Margin="16,0,0,0" VerticalAlignment="Center" AutomationProperties.Name="Save every screenshot"/>
             <StackPanel>
                 <TextBlock Text="Save every screenshot"/>
-                <TextBlock Text="Copying also puts a file in the folder. When this is off, only Save does." Style="{StaticResource Note}"/>
+                <TextBlock Text="Copying also puts a file in the folder. When this is off, only Save does. GIFs are always saved." Style="{StaticResource Note}"/>
             </StackPanel>
         </DockPanel>
 

@@ -79,13 +79,67 @@ public class OverlayTests
     });
 
     [TestMethod]
+    public void A_screen_hotkey_selects_that_whole_screen() => Ui.Run(() =>
+    {
+        var desktop = Fake.Desktop();
+        var reversed = new ScreenShot { Pixels = desktop.Pixels, Origin = desktop.Origin, Windows = desktop.Windows, Monitors = [.. desktop.Monitors.Reverse()] };
+        using (var s = new Session(OverlayMode.Ruler, reversed))
+        {
+            s.View.SelectScreen(2);
+            Assert.AreEqual((OverlayMode.Screenshot, Right), (s.View.Mode, s.View.Area), "counted from the left, whatever order Windows says");
+            s.Press(Key.R).Drag(1500, 300, 1800, 500);
+            s.View.SelectScreen(1);
+            s.View.SelectScreen(3); // there's no third one
+            Assert.AreEqual((Left, 1), (s.View.Area, s.View.Annotations.Items.Count), "the drawings stay");
+            s.Press(Key.C, ModifierKeys.Control);
+            Assert.AreEqual((OverlayAction.Copy, Left), (s.Results.Single().Action, s.Results[0].Area));
+        }
+        using (var s = new Session(OverlayMode.GrabText))
+        {
+            s.View.SelectScreen(1);
+            Assert.AreEqual((OverlayMode.Screenshot, Left, 0), (s.View.Mode, s.View.Area, s.Results.Count), "it's for a screenshot, not for reading text");
+        }
+    });
+
+    [TestMethod]
+    public void The_recording_hotkey_starts_as_soon_as_something_is_selected() => Ui.Run(() =>
+    {
+        var area = new PxRect(200, 150, 500, 300);
+        using (var s = new Session(OverlayMode.Record))
+        {
+            s.View.PointerMove(new(300, 300));
+            s.Snapshot("overlay-19-record", Left);
+            s.Drag(200, 150, 699, 449);
+            Assert.AreEqual((OverlayAction.Record, area), (s.Results.Single().Action, s.Results[0].Area));
+        }
+        using (var s = new Session(OverlayMode.Record))
+        {
+            s.Click(500, 300);
+            Assert.AreEqual((OverlayAction.Record, new PxRect(90, 60, 900, 640)), (s.Results.Single().Action, s.Results[0].Area), "a click takes the window");
+        }
+        using (var s = new Session(OverlayMode.Record))
+        {
+            s.View.PointerMove(new(300, 300));
+            s.Press(Key.A, ModifierKeys.Control);
+            Assert.AreEqual((OverlayAction.Record, Left), (s.Results.Single().Action, s.Results[0].Area));
+        }
+        using (var s = new Session())
+        {
+            s.Drag(200, 150, 699, 449);
+            Assert.AreEqual(0, s.Results.Count);
+            s.View.SetMode(OverlayMode.Record);
+            Assert.AreEqual((OverlayAction.Record, area), (s.Results.Single().Action, s.Results[0].Area), "with something selected already, that's what it records");
+        }
+    });
+
+    [TestMethod]
     public void Every_output_key_reports_the_selection() => Ui.Run(() =>
     {
         foreach (var (key, mods, action) in new[]
         {
             (Key.C, ModifierKeys.Control, OverlayAction.Copy), (Key.Enter, ModifierKeys.None, OverlayAction.Copy),
             (Key.S, ModifierKeys.Control, OverlayAction.Save), (Key.C, ModifierKeys.Control | ModifierKeys.Shift, OverlayAction.CopyPath),
-            (Key.G, ModifierKeys.None, OverlayAction.GrabText), (Key.S, ModifierKeys.None, OverlayAction.Scroll), (Key.Escape, ModifierKeys.None, OverlayAction.Cancel),
+            (Key.G, ModifierKeys.None, OverlayAction.GrabText), (Key.S, ModifierKeys.None, OverlayAction.Scroll), (Key.F, ModifierKeys.None, OverlayAction.Record), (Key.Escape, ModifierKeys.None, OverlayAction.Cancel),
         })
         {
             using var s = new Session();
@@ -277,6 +331,241 @@ public class OverlayTests
         using (var s = new Session(OverlayMode.PickColor)) Assert.AreEqual(OverlayMode.PickColor, s.Press(Key.C).View.Mode, "nothing to go back to");
     });
 
+    private static (Session, AnnotationCanvas) Drawn()
+    {
+        var s = new Session();
+        s.Drag(100, 70, 979, 689);
+        s.Press(Key.A).Drag(200, 200, 400, 300).Press(Key.R).Drag(500, 200, 700, 300).Press(Key.H).Drag(200, 400, 400, 400);
+        s.Press(Key.B).Drag(500, 400, 700, 460).Press(Key.N).Click(800, 200).Press(Key.I).Click(800, 300);
+        s.Press(Key.T).Click(200, 550);
+        s.View.Annotations.TypeForTest("Fix this");
+        s.Click(900, 600).Press(Key.V);
+        Assert.AreEqual((Tool.None, 7), (s.View.Annotations.Tool, s.View.Annotations.Items.Count));
+        return (s, s.View.Annotations);
+    }
+
+    [TestMethod]
+    public void Everything_drawn_can_be_moved_nudged_and_erased() => Ui.Run(() =>
+    {
+        var (s, canvas) = Drawn();
+        using var _ = s;
+        var area = s.View.Area;
+        (double X, double Y)[] spots = [(300, 250), (600, 200), (300, 405), (600, 430), (800, 200), (800, 300), (220, 550)];
+        for (int i = 0; i < spots.Length; i++)
+        {
+            var (x, y) = spots[i];
+            var before = canvas.Items[i];
+            string what = before.GetType().Name;
+            s.View.PointerMove(new(x, y));
+            Assert.AreEqual((Cursors.Hand, before), (s.View.Cursor, canvas.PointedItem), what);
+            s.Drag(x, y, x + 30, y + 20);
+            var moved = canvas.Items[i];
+            Assert.AreEqual((moved, area), (canvas.Selected, s.View.Area), what);
+            Assert.IsTrue((moved.Bounds.TopLeft - before.Bounds.TopLeft - new Vector(30, 20)).Length < 0.001, what);
+            Assert.AreEqual(before.Bounds.Size, moved.Bounds.Size, what);
+
+            s.Press(Key.Right).Press(Key.Right).Press(Key.Down, ModifierKeys.Control);
+            Assert.IsTrue((canvas.Items[i].Bounds.TopLeft - before.Bounds.TopLeft - new Vector(32, 30)).Length < 0.001, $"{what} with the arrow keys");
+            Assert.AreEqual(area, s.View.Area);
+            s.Press(Key.Z, ModifierKeys.Control);
+            Assert.AreEqual((moved, moved), (canvas.Items[i], canvas.Selected), $"{what}: a few nudges are one undo");
+            s.Press(Key.Z, ModifierKeys.Control);
+            Assert.AreEqual((before, before), (canvas.Items[i], canvas.Selected), what);
+
+            s.View.RightClick(new(x, y));
+            Assert.AreEqual((6, null), (canvas.Items.Count, canvas.Selected), what);
+            s.Press(Key.Z, ModifierKeys.Control).Drag(x, y, x, y);
+            s.View.PointerMove(new(900, 640));
+            s.Press(Key.Delete);
+            Assert.AreEqual(6, canvas.Items.Count, $"{what}: Delete erases the selected one, wherever the mouse is");
+            s.Press(Key.Z, ModifierKeys.Control);
+            Assert.AreEqual(before, canvas.Items[i], what);
+        }
+
+        s.Click(600, 250); // inside the box, but not on its line
+        Assert.IsNull(canvas.Selected);
+        s.Drag(600, 250, 610, 250);
+        Assert.AreEqual(area!.Value.Offset(10, 0), s.View.Area, "next to a drawing, dragging still moves the selection");
+        s.Press(Key.Left, ModifierKeys.Control);
+        Assert.AreEqual(area, s.View.Area);
+
+        s.Click(300, 250).Press(Key.Escape);
+        Assert.AreEqual((null, 0), (canvas.Selected, s.Results.Count), "Esc lets go of it first");
+        s.Click(300, 250).Press(Key.A);
+        Assert.IsNull(canvas.Selected);
+        s.Drag(300, 250, 350, 350);
+        Assert.AreEqual(8, canvas.Items.Count, "with a tool on, drawing always wins");
+    });
+
+    [TestMethod]
+    public void Ends_corners_and_sides_can_be_dragged() => Ui.Run(() =>
+    {
+        var (s, canvas) = Drawn();
+        using var _ = s;
+        ArrowAnnotation Arrow() => (ArrowAnnotation)canvas.Items[0];
+        BoxAnnotation Box() => (BoxAnnotation)canvas.Items[1];
+
+        s.View.PointerMove(new(400, 300));
+        Assert.AreEqual(Cursors.Hand, s.View.Cursor, "it isn't selected yet");
+        s.Click(300, 250).View.PointerMove(new(402, 301));
+        Assert.AreEqual(Cursors.SizeAll, s.View.Cursor);
+        s.Drag(400, 300, 420, 360);
+        Assert.AreEqual((new Point(200.5, 200.5), new Point(420.5, 360.5)), (Arrow().Start, Arrow().End));
+        s.Drag(200, 200, 210, 358, ModifierKeys.Shift);
+        Assert.AreEqual((360.5, new Point(420.5, 360.5)), (Math.Round(Arrow().Start.Y, 6), Arrow().End), "Shift makes it level");
+        s.Press(Key.Z, ModifierKeys.Control).Press(Key.Z, ModifierKeys.Control);
+        Assert.AreEqual(new Point(400.5, 300.5), Arrow().End);
+
+        s.Click(600, 200).View.PointerMove(new(700, 300));
+        Assert.AreEqual(Cursors.SizeNWSE, s.View.Cursor);
+        s.Drag(700, 300, 720, 340);
+        Assert.AreEqual(new Rect(500.5, 200.5, 220, 140), Box().Bounds);
+        s.View.PointerMove(new(500, 270));
+        Assert.AreEqual(Cursors.SizeWE, s.View.Cursor);
+        s.Drag(500, 270, 450, 290);
+        Assert.AreEqual(new Rect(450.5, 200.5, 270, 140), Box().Bounds, "a side only goes one way");
+        s.Drag(450, 200, 800, 400);
+        Assert.AreEqual(new Rect(720.5, 340.5, 80, 60), Box().Bounds, "past the other corner it flips");
+        s.Drag(800, 400, 760, 360, ModifierKeys.Shift);
+        Assert.AreEqual(Box().Bounds.Width, Box().Bounds.Height, "Shift makes it a square");
+        s.Drag(740, 340, 740, 342, release: false);
+        s.Press(Key.Escape);
+
+        s.Click(600, 430).Drag(700, 460, 660, 440);
+        Assert.AreEqual(new Rect(500.5, 400.5, 160, 40), canvas.Items[3].Bounds, "the blocks too");
+        s.Drag(660, 440, 500, 400);
+        Assert.IsFalse(canvas.Items[3].IsEmpty, "it can't be squeezed to nothing");
+
+        s.Press(Key.L).Drag(800, 500, 820, 500).Press(Key.V).Click(810, 500).Drag(810, 500, 830, 520);
+        Assert.AreEqual(new Rect(820.5, 520.5, 20, 0), canvas.Items[^1].Bounds, "a short line can still be moved");
+        s.View.PointerDown(new(840, 520));
+        s.View.PointerMove(new(820, 520)); // onto its other end
+        s.View.PointerUp(new(820, 520));
+        s.Press(Key.Z, ModifierKeys.Control);
+        Assert.AreEqual(new Rect(800.5, 500.5, 20, 0), canvas.Items[^1].Bounds, "that did nothing, so it isn't an undo");
+    });
+
+    [TestMethod]
+    public void The_selected_drawing_changes_color_and_size() => Ui.Run(() =>
+    {
+        var (s, canvas) = Drawn();
+        using var _ = s;
+        Color red = canvas.Color, blue = Color.FromRgb(0x0A, 0x84, 0xFF);
+        foreach (var (i, x, y, hasColor, hasSize) in new[] { (0, 300, 250, true, true), (1, 600, 200, true, true), (2, 300, 405, true, true), (3, 600, 430, false, false), (4, 800, 200, true, true), (5, 800, 300, false, true), (6, 220, 550, true, true) })
+        {
+            s.Click(x, y);
+            var before = canvas.Items[i];
+            string what = before.GetType().Name;
+            if (hasColor)
+            {
+                Assert.AreEqual(i == 2 ? "#FFE000" : "#FF3B30", Theme.Hex(canvas.Color), $"{what}: the toolbar shows its color");
+                canvas.Color = blue;
+                Assert.AreEqual((blue, blue), (canvas.Items[i].Ink!.Value.Color, canvas.Color), what);
+                s.Press(Key.Z, ModifierKeys.Control);
+                Assert.AreEqual((before, before), (canvas.Items[i], canvas.Selected), what);
+            }
+            s.View.Wheel(1);
+            s.View.Wheel(1);
+            s.View.Wheel(1);
+            Assert.AreEqual(hasSize ? 7 : 4, canvas.Size, what);
+            Assert.AreEqual(hasSize ? 7 : null, canvas.Items[i].Ink?.Size, what);
+            if (hasSize) s.Press(Key.Z, ModifierKeys.Control);
+            Assert.AreEqual(before, canvas.Items[i], $"{what}: a few turns are one undo");
+        }
+        s.Click(900, 640);
+        Assert.AreEqual((red, 4), (canvas.Color, canvas.Size), "the next drawing starts like before");
+    });
+
+    [TestMethod]
+    public void Text_can_be_typed_again() => Ui.Run(() =>
+    {
+        var (s, canvas) = Drawn();
+        using var _ = s;
+        TextAnnotation Text() => (TextAnnotation)canvas.Items[6];
+        var before = Text();
+        var part = new PxRect(190, 530, 120, 40);
+        s.View.PointerMove(new(900, 640));
+        var shown = Fake.Render(s.View, 2880, 1120).Crop(part);
+
+        void Open() { s.Click(220, 550); s.View.PointerDown(new(220, 550), clicks: 2); s.View.PointerUp(new(220, 550)); }
+        Open();
+        Assert.IsTrue(canvas.IsTyping);
+        canvas.TypeForTest("Fix this");
+        Ui.Settle();
+        var typing = Fake.Render(s.View, 2880, 1120).Crop(part);
+        int Ink(PixelBuffer p) => p.Data.Count(c => (c >> 16 & 255) > 200 && (c >> 8 & 255) < 110);
+        Assert.AreEqual(Ink(shown), Ink(typing), 40, "there's only one of it while typing");
+        s.Click(900, 640);
+        Assert.AreSame(before, Text(), "nothing changed, so there's nothing to undo");
+
+        Open();
+        canvas.TypeForTest("Fixed");
+        canvas.Size = 8;
+        s.Click(900, 640);
+        Assert.AreEqual(("Fixed", 8, before.Origin, 7), (Text().Text, Text().Ink!.Value.Size, Text().Origin, canvas.Items.Count));
+        s.Press(Key.Z, ModifierKeys.Control);
+        Assert.AreSame(before, Text());
+
+        Open();
+        canvas.TypeForTest("Not this");
+        canvas.Undo(); // with its button, while typing
+        Assert.AreEqual((false, 7), (canvas.IsTyping, canvas.Items.Count));
+        Assert.AreSame(before, Text());
+        Open();
+        canvas.Pointer = new(220, 550);
+        Assert.IsFalse(canvas.EraseItem(), "not while it's open");
+        s.Click(900, 640);
+
+        s.Press(Key.T).Click(900, 640).View.PointerMove(new(220, 550));
+        s.Click(900, 640); // closes the empty one
+        s.View.PointerMove(new(220, 550));
+        Assert.AreEqual(Cursors.IBeam, s.View.Cursor);
+        s.Click(220, 550);
+        Assert.IsTrue(canvas.IsTyping, "with the text tool one click is enough");
+        canvas.TypeForTest("");
+        s.Click(900, 640);
+        Assert.AreEqual(6, canvas.Items.Count, "without letters it's gone");
+        s.Press(Key.Z, ModifierKeys.Control).Drag(220, 550, 260, 570);
+        Assert.AreEqual((false, before.Origin + new Vector(40, 20)), (canvas.IsTyping, Text().Origin), "and dragging moves it");
+    });
+
+    [TestMethod]
+    public void A_click_takes_the_window_under_it() => Ui.Run(() =>
+    {
+        PxRect left = new(90, 60, 900, 640), taskbar = new(0, 760, 1280, 40);
+        using (var s = new Session())
+        {
+            s.View.PointerMove(new(500, 400));
+            Assert.AreEqual(left, s.View.PointedWindow);
+            s.View.PointerMove(new(500, 780));
+            Assert.AreEqual(taskbar, s.View.PointedWindow);
+            s.View.PointerMove(new(1100, 400));
+            Assert.IsNull(s.View.PointedWindow, "just the wallpaper");
+            s.Click(1100, 400);
+            Assert.IsNull(s.View.Area);
+
+            s.Click(500, 400);
+            Assert.AreEqual((left, null), (s.View.Area, s.View.PointedWindow));
+            s.Click(1100, 400);
+            Assert.IsNull(s.View.Area, "a click outside clears it");
+            s.Drag(200, 200, 400, 300);
+            Assert.AreEqual(new PxRect(200, 200, 201, 101), s.View.Area, "dragging works like before");
+            s.Press(Key.Escape);
+        }
+        using (var s = new Session())
+        {
+            s.Click(500, 400);
+            s.View.PointerDown(new(500, 400), clicks: 2);
+            Assert.AreEqual((OverlayAction.Copy, left), (s.Results.Single().Action, s.Results[0].Area), "a double-click copies it right away");
+        }
+        using (var s = new Session(OverlayMode.GrabText))
+        {
+            s.Click(500, 400);
+            Assert.AreEqual((OverlayAction.GrabText, left), (s.Results.Single().Action, s.Results[0].Area));
+        }
+        using (var s = new Session(OverlayMode.Ruler)) { s.View.PointerMove(new(500, 400)); Assert.IsNull(s.View.PointedWindow); }
+    });
+
     private static int[] Steps(Session s) => [.. s.View.Annotations.Items.OfType<StepAnnotation>().Select(a => a.Number)];
 
     /// <summary>A selection with steps 100 apart, starting at 200, 300.</summary>
@@ -329,6 +618,10 @@ public class OverlayTests
         Assert.AreEqual((4, before + new Vector(100, 100)), (canvas.Items.Count, Second().Center), "arrows can start on a step");
         s.Press(Key.A).Click(400, 400);
         s.View.PointerDown(new(400, 400), clicks: 2);
+        s.View.PointerUp(new(400, 400));
+        Assert.AreEqual(0, s.Results.Count, "two quick presses on a drawing don't copy, you may want to drag it");
+        s.Click(800, 300);
+        s.View.PointerDown(new(800, 300), clicks: 2);
         Assert.AreEqual(OverlayAction.Copy, s.Results.Single().Action);
     });
 
@@ -498,7 +791,7 @@ public class OverlayTests
         Assert.AreEqual(12, canvas.Brush!.Width, "like the box that's being drawn");
         s.View.Wheel(-1);
         s.View.PointerMove(new(1000, 380));
-        Assert.AreEqual((null, Cursors.Cross), (canvas.Brush, s.View.Cursor), "outside the selection");
+        Assert.AreEqual((null, Crosshair.At(1)), (canvas.Brush, s.View.Cursor), "outside the selection");
         s.Press(Key.Escape);
         s.View.PointerMove(new(400, 380));
         s.Drag(300, 300, 400, 380, release: false).Press(Key.Escape);
@@ -528,11 +821,40 @@ public class OverlayTests
         using var s = new Session();
         s.Drag(100, 100, 900, 600).Press(Key.B);
         s.View.PointerMove(new(500, 400));
-        Assert.AreEqual((null, Cursors.Cross), (s.View.Annotations.Brush, s.View.Cursor));
+        Assert.AreEqual((null, Crosshair.At(1)), (s.View.Annotations.Brush, s.View.Cursor));
         s.View.Wheel(1);
         Assert.AreEqual(4, s.View.Annotations.Size, "the next line doesn't get thicker either");
         s.Drag(300, 300, 400, 380, release: false);
-        Assert.AreEqual((null, Cursors.Cross), (s.View.Annotations.Brush, s.View.Cursor));
+        Assert.AreEqual((null, Crosshair.At(1)), (s.View.Annotations.Brush, s.View.Cursor));
+    });
+
+    [TestMethod]
+    [DataRow(1.0), DataRow(1.25), DataRow(1.5), DataRow(2.0), DataRow(3.0)]
+    public void The_crosshair_shows_on_any_background(double scale) => Ui.Run(() =>
+    {
+        var handle = (System.Runtime.InteropServices.SafeHandle)typeof(Cursor).GetProperty("Handle", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(Crosshair.At(scale))!;
+        var pointer = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(handle.DangerousGetHandle(), Int32Rect.Empty, null);
+        int size = pointer.PixelWidth, line = (int)Math.Round(scale);
+        Assert.AreEqual(2 * ((int)Math.Round(12 * scale) + line), size, "never resized");
+
+        byte[] grays = [0, 96, 183, 255]; // 183 is a white page while picking an area
+        var picture = Fake.Draw(size * grays.Length, size, dc =>
+        {
+            for (int i = 0; i < grays.Length; i++)
+            {
+                var spot = new Rect(i * size, 0, size, size);
+                dc.DrawRectangle(Theme.Brush(grays[i], grays[i], grays[i]), null, spot);
+                dc.DrawImage(pointer, spot);
+            }
+        });
+        picture.Save($"crosshair-{scale * 100:0}");
+        for (int i = 0; i < grays.Length; i++)
+        {
+            int x = i * size + size / 4, y = size / 2; // halfway along the left arm
+            Assert.AreEqual(255, picture.ColorAt(x, y).R, "the arm is white");
+            Assert.AreEqual(255, picture.ColorAt(i * size + size / 2, y).R, "also at the mouse");
+            Assert.IsTrue(picture.ColorAt(x, y + line).R < 100, "its edge is dark");
+        }
     });
 
     /// <summary>An underline from a shaky hand.</summary>
@@ -653,6 +975,13 @@ public class OverlayTests
             s.Press(Key.D2).View.PointerMove(new(700, 600));
             s.Snapshot("overlay-16-stamps", Left);
         }
+        foreach (var (x, y, name) in new[] { (300, 250, "arrow"), (600, 200, "box"), (800, 200, "step"), (220, 550, "text"), (300, 405, "highlighter") })
+        {
+            var (s, _) = Drawn();
+            using (s) s.Click(x, y).Snapshot($"overlay-17-selected-{name}", Left);
+        }
+        using (var s = new Session()) { s.View.PointerMove(new(2000, 700)); s.Snapshot("overlay-18-window"); }
+        using (var s = new Session(OverlayMode.GrabText)) { s.View.PointerMove(new(500, 780)); s.Snapshot("overlay-18-taskbar", Left); }
         foreach (var (key, name) in new[] { (Key.R, "box"), (Key.H, "highlighter") })
         {
             using var s = new Session();

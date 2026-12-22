@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 // A robot that uses Darkshot like a person would. Run it through run.sh.
 
@@ -32,7 +33,7 @@ func until(_ seconds: Double, _ done: () -> Bool) -> Double? {
 
 // MARK: Keyboard and mouse
 
-let keys: [Character: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "b": 11, "r": 15, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "i": 34, "l": 37, "n": 45, "m": 46, "p": 35, "g": 5, "k": 40, " ": 49]
+let keys: [Character: CGKeyCode] = ["a": 0, "s": 1, "h": 4, "z": 6, "c": 8, "b": 11, "r": 15, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "i": 34, "l": 37, "n": 45, "m": 46, "p": 35, "g": 5, "f": 3, "v": 9, "k": 40, " ": 49]
 let esc: CGKeyCode = 53, enter: CGKeyCode = 36
 func press(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
     for down in [true, false] {
@@ -55,6 +56,11 @@ func send(_ type: CGEventType, _ p: CGPoint, clicks: Int64 = 1) {
 }
 func move(_ x: Double, _ y: Double) { send(.mouseMoved, CGPoint(x: x - 1, y: y)); send(.mouseMoved, CGPoint(x: x, y: y)); wait(0.08) }
 func click(_ x: Double, _ y: Double) { move(x, y); send(.leftMouseDown, mouse); wait(0.04); send(.leftMouseUp, mouse); wait(0.2) }
+func doubleClick(_ x: Double, _ y: Double) {
+    move(x, y)
+    for n in 1...2 { send(.leftMouseDown, mouse, clicks: Int64(n)); wait(0.04); send(.leftMouseUp, mouse, clicks: Int64(n)); wait(0.06) }
+    wait(0.2)
+}
 func rightClick(_ x: Double, _ y: Double) { move(x, y); send(.rightMouseDown, mouse); wait(0.04); send(.rightMouseUp, mouse); wait(0.2) }
 func drag(_ x1: Double, _ y1: Double, _ x2: Double, _ y2: Double) {
     move(x1, y1)
@@ -103,8 +109,21 @@ func copied(_ act: () -> Void) -> Bool {
 let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Screenshots")
 func savedFiles() -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []).sorted() }
 
+/// The GIF on the clipboard: its last frame, how many there are, and how long it plays.
+func copiedGif() -> (file: URL, last: NSBitmapImageRep, frames: Int, seconds: Double)? {
+    guard let file = NSURL(from: board) as URL?, file.pathExtension == "gif", let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+    let count = CGImageSourceGetCount(source)
+    guard count > 0, let last = CGImageSourceCreateImageAtIndex(source, count - 1, nil) else { return nil }
+    var seconds = 0.0
+    for i in 0..<count {
+        let about = CGImageSourceCopyPropertiesAtIndex(source, i, nil) as? [CFString: Any], gif = about?[kCGImagePropertyGIFDictionary] as? [CFString: Any]
+        seconds += gif?[kCGImagePropertyGIFUnclampedDelayTime] as? Double ?? 0
+    }
+    return (file, NSBitmapImageRep(cgImage: last), count, seconds)
+}
+
 /// How many pixels of `part` differ from the same spot on the full screenshot.
-func different(_ full: NSBitmapImageRep, _ part: NSBitmapImageRep, _ ox: Int, _ oy: Int) -> Int {
+func different(_ full: NSBitmapImageRep, _ part: NSBitmapImageRep, _ ox: Int, _ oy: Int, tolerance: Int = 2) -> Int {
     guard let a = full.cgImage, let b = part.cgImage else { return -1 }
     func pixels(_ i: CGImage) -> [UInt32] {
         var data = [UInt32](repeating: 0, count: i.width * i.height)
@@ -118,14 +137,14 @@ func different(_ full: NSBitmapImageRep, _ part: NSBitmapImageRep, _ ox: Int, _ 
     var n = 0
     for y in 0..<b.height { for x in 0..<b.width {
         let p = pa[(y + oy) * a.width + x + ox], q = pb[y * b.width + x]
-        for shift in [0, 8, 16] where abs(Int(p >> shift & 255) - Int(q >> shift & 255)) > 2 { n += 1; break }
+        for shift in [0, 8, 16] where abs(Int(p >> shift & 255) - Int(q >> shift & 255)) > tolerance { n += 1; break }
     } }
     return n
 }
 
 // MARK: The test
 
-DispatchQueue.global().asyncAfter(deadline: .now() + 400) { log("FAIL  took too long"); shell("screencapture -x '\(out.path)/99-stuck.png'"); exit(2) }
+DispatchQueue.global().asyncAfter(deadline: .now() + 480) { log("FAIL  took too long"); shell("screencapture -x '\(out.path)/99-stuck.png'"); exit(2) }
 if CommandLine.arguments.count > 3 { // just one look, before Darkshot has its permission
     shell("open /Applications/Darkshot.app >/dev/null 2>&1")
     wait(3); shot("90-no-permission")
@@ -246,9 +265,38 @@ check("⌘S saves and closes", savedFiles().count == count + 1 && !isOpen(overla
 openOverlay("and again", "2", [.maskCommand, .maskShift])
 drag(200, 200, 500, 400)
 move(532, 68); wait(0.8); shot("08-tip")
-click(532, 340); shot("09-palette")
+click(532, 374); shot("09-palette")
 press(esc); check("Esc closes just the palette", isOpen(overlay))
 press(esc); wait(0.4); check("Esc cancels", !isOpen(overlay))
+
+// Click a window
+if let w = windows("Google Chrome").max(by: { $0.frame.width < $1.frame.width })?.frame {
+    openOverlay("overlay for a window", "2", [.maskCommand, .maskShift])
+    move(w.midX, w.midY); wait(0.3); shot("09-window-pointed")
+    click(w.midX, w.midY); shot("09-window-selected")
+    let did = copied { press("c", .maskCommand) }; wait(0.8)
+    let picture = did ? board.data(forType: .png).flatMap(NSBitmapImageRep.init(data:)) : nil
+    check("a click takes the window", picture?.pixelsWide == Int(w.width) && picture?.pixelsHigh == Int(w.height), "\(picture?.pixelsWide ?? 0)x\(picture?.pixelsHigh ?? 0), the window is \(w)")
+}
+
+// Open the last one again, and change what's drawn on it
+openOverlay("overlay for a box", "2", [.maskCommand, .maskShift])
+drag(200, 200, 599, 499); press("r"); drag(300, 300, 400, 400); press("t"); click(450, 440)
+for c in "map" { press(c) }
+press(esc)
+let didCopyBox = copied { press("c", .maskCommand) }; wait(0.8)
+let withBox = didCopyBox ? board.data(forType: .png).flatMap(NSBitmapImageRep.init(data:)) : nil
+openOverlay("⌃⌥Z opens it again", "z", [.maskControl, .maskAlternate])
+move(700, 640); shot("09-again")
+press("a"); press("v"); drag(300, 350, 360, 350); press(CGKeyCode(125)) // the arrow key moves it a pixel down
+shot("09-again-box-moved")
+doubleClick(462, 444); press("s") // while typing this is a letter, not a scrolling capture
+check("a double-click opens a text again", isOpen(overlay)); shot("09-again-typing")
+press(esc)
+let didCopyAgain = copied { press("c", .maskCommand) }; wait(0.8)
+let movedBox = didCopyAgain ? board.data(forType: .png).flatMap(NSBitmapImageRep.init(data:)) : nil
+try? board.data(forType: .png)?.write(to: out.appendingPathComponent("09-again-result.png"))
+check("its drawings can be moved", isRed(withBox, 100, 150) && isRed(movedBox, 160, 150) && !isRed(movedBox, 100, 150) && movedBox?.pixelsWide == 400, "\(movedBox?.pixelsWide ?? 0)x\(movedBox?.pixelsHigh ?? 0)")
 
 // Color, text, ruler
 openOverlay("⌃⇧C opens the color picker", "c", [.maskControl, .maskShift])
@@ -280,11 +328,11 @@ func turnPage(_ pixels: Int32, times: Int) { for _ in 0..<times { turnPage(pixel
     turn()
     shot("20-\(name)-scrolled")
     press(finish)
-    let took = until(20) { isOpen("Scrolling capture") || isOpen(overlay) }
-    guard isOpen("Scrolling capture") else { check("scroll \(name)", false, "no editor"); shot("21-\(name)-failed"); press(esc); wait(0.5); return nil }
+    let took = until(20) { isOpen("Screenshot,") || isOpen(overlay) }
+    guard isOpen("Screenshot,") else { check("scroll \(name)", false, "no editor"); shot("21-\(name)-failed"); press(esc); wait(0.5); return nil }
     wait(1.2); shot("21-\(name)-editor")
     check("editor is in front", inFront() == "Darkshot", inFront())
-    if name == "a-bit-then-esc", let w = windows("Darkshot").first(where: { $0.name.hasPrefix("Scrolling capture") })?.frame {
+    if name == "a-bit-then-esc", let w = windows("Darkshot").first(where: { $0.name.hasPrefix("Screenshot,") })?.frame {
         press("n"); for dx in [-120.0, -40, 40] { click(w.midX + dx, w.midY) }
         move(w.midX, w.midY + 120); shot("21-\(name)-editor-steps-123")
         drag(w.midX - 40, w.midY, w.midX - 40, w.midY + 80)
@@ -297,7 +345,7 @@ func turnPage(_ pixels: Int32, times: Int) { for _ in 0..<times { turnPage(pixel
     try? tall?.write(to: out.appendingPathComponent("22-\(name)-result.png"))
     let size = tall.flatMap(NSBitmapImageRep.init(data:))
     check("scroll \(name)", (size?.pixelsHigh ?? 0) > 900, "\(size?.pixelsWide ?? 0)x\(size?.pixelsHigh ?? 0), done after \(String(format: "%.1f", took ?? 0)) s")
-    check("editor closes after copying", !isOpen("Scrolling capture"))
+    check("editor closes after copying", !isOpen("Screenshot,"))
     return size
 }
 if let w = windows("Google Chrome").max(by: { $0.frame.width < $1.frame.width })?.frame {
@@ -318,6 +366,52 @@ if let w = windows("Google Chrome").max(by: { $0.frame.width < $1.frame.width })
         let same = whole.pixelsHigh == recovered.pixelsHigh && whole.pixelsWide == recovered.pixelsWide, n = same ? different(whole, recovered, 0, 0) : -1
         check("too fast and back up gives the same picture", whole.pixelsHigh > 5000 && n == 0, "\(whole.pixelsHigh) and \(recovered.pixelsHigh), \(n) pixels differ")
     }
+    press("z", [.maskControl, .maskAlternate])
+    check("⌃⌥Z opens a scrolling capture in its window", until(10) { isOpen("Screenshot,") } != nil)
+    wait(1); shot("22-again"); press(esc); wait(0.5)
+    check("Esc closes the window", !isOpen("Screenshot,"))
+
+    // Recording
+    top()
+    openOverlay("⌃⇧G opens recording", "g", [.maskControl, .maskShift])
+    move(w.midX, w.midY); wait(0.3); shot("24-record-pick")
+    let x = w.minX + 6, y = w.minY + 40
+    drag(x, y, w.maxX - 7, w.maxY - 7)
+    check("the recording bar shows", until(4) { isOpen("Darkshot recording") } != nil && !isOpen(overlay))
+    let begin = Date()
+    move(w.midX, w.midY); wait(1); shot("24-record-countdown")
+    wait(3.2 - Date().timeIntervalSince(begin))
+    turnPage(30, times: 60); shot("24-recording")
+    wait(0.8)
+    let end = shot("24-record-end"), length = Date().timeIntervalSince(begin) - 3 // a bit less in truth, because macOS needs a moment before the countdown
+    let didRecord = copied { press("g", [.maskControl, .maskShift]) }
+    wait(0.5); shot("24-recorded")
+    check("the same keys stop it", didRecord && !isOpen("Darkshot recording"))
+    if let gif = copiedGif(), let end {
+        try? FileManager.default.copyItem(at: gif.file, to: out.appendingPathComponent("25-recording.gif"))
+        check("the GIF is on the clipboard and in the folder", savedFiles().contains(gif.file.lastPathComponent), gif.file.path)
+        check("the GIF is as big as the area", gif.last.pixelsWide == Int(w.width) - 12 && gif.last.pixelsHigh == Int(w.height) - 46, "\(gif.last.pixelsWide)x\(gif.last.pixelsHigh)")
+        check("the GIF plays at the right speed", (length - 1.5...length + 0.5).contains(gif.seconds) && gif.frames >= 15, String(format: "%d frames, %.2f s of %.2f s", gif.frames, gif.seconds, length))
+        let n = different(end, gif.last, Int(x), Int(y), tolerance: 40)
+        check("the GIF ends like the screen did", n >= 0 && n < gif.last.pixelsWide * gif.last.pixelsHigh / 100, "\(n) pixels differ")
+    } else { check("the GIF is on the clipboard", false, "\(board.types?.map(\.rawValue) ?? [])") }
+    memory("after recording")
+
+    let clipboard = board.changeCount, files = savedFiles().count
+    func startRecording(_ what: String) {
+        openOverlay(what, "2", [.maskCommand, .maskShift])
+        drag(200, 200, 600, 500); press("r"); drag(300, 300, 400, 400); press("f")
+        check("F starts a recording", until(4) { isOpen("Darkshot recording") } != nil && !isOpen(overlay))
+    }
+    startRecording("overlay to record from")
+    wait(0.6); press("g", [.maskControl, .maskShift])
+    check("stopping before it starts goes back", until(4) { isOpen(overlay) } != nil && !isOpen("Darkshot recording"))
+    wait(0.5); shot("26-record-stopped-early"); press(esc); wait(0.5)
+    startRecording("overlay to discard from")
+    wait(4); shot("26-record-discard")
+    if let bar = windows("Darkshot").first(where: { $0.name == "Darkshot recording" })?.frame { click(bar.maxX - 50, bar.midY) }
+    check("Discard throws it away", until(4) { !isOpen("Darkshot recording") } != nil)
+    wait(1); check("nothing was copied or saved", board.changeCount == clipboard && savedFiles().count == files && !isOpen(overlay))
 }
 openOverlay("overlay for nothing to scroll", "2", [.maskCommand, .maskShift])
 drag(880, 120, 1010, 600); press("s"); wait(1); press(enter)
@@ -329,12 +423,15 @@ wait(5); memory("a few seconds later")
 log("ours: \(shell("sudo heap -sortBySize Darkshot 2>/dev/null | grep -E ' Darkshot *$' | head -14"))")
 // Settings and menu
 shell("pkill -x 'Google Chrome'"); wait(1)
+openOverlay("overlay to open again later", "2", [.maskCommand, .maskShift])
+drag(200, 200, 500, 400); _ = copied { press("c", .maskCommand) }; wait(0.8)
 shell("open /Applications/Darkshot.app >/dev/null 2>&1")
 check("opening the app again shows settings", until(6) { isOpen("Darkshot Settings") } != nil)
 wait(1); shot("30-settings")
 if let w = windows("Darkshot").first(where: { $0.name == "Darkshot Settings" })?.frame {
     check("settings is in the middle of the screen", abs(w.midX - 512) < 30, "\(w)")
-    click(w.maxX - 80, w.minY + 139); shot("31-recording") // the box for "Copy text from the screen"
+    check("all of settings fits on the screen", w.maxY <= NSScreen.main!.frame.height, "\(w)")
+    click(w.maxX - 80, w.minY + 139); shot("31-recording") // the box for "Open the last screenshot again"
     press("k", [.maskCommand, .maskControl]); wait(0.4); shot("32-recorded")
 }
 press(CGKeyCode(13), .maskCommand) // ⌘W
@@ -384,6 +481,16 @@ if until(12, { displays().count == 2 }) == nil {
     check("copies at full Retina resolution", (picture?.pixelsWide ?? 0) >= 800 && (picture?.pixelsHigh ?? 0) >= 600 && picture?.size.width ?? 0 < 410, "\(picture?.pixelsWide ?? 0)x\(picture?.pixelsHigh ?? 0) pixels, shown at \(picture?.size ?? .zero)")
     if let before, let picture { let n = different(before, picture, 400, 320); check("Retina picture matches the screen", n == 0, "\(n) pixels differ") }
 
+    // The screen on the right, with the mouse on the other one
+    move(400, 300); wait(0.3)
+    openOverlay("⌃⌥2 opens the overlay", "2", [.maskControl, .maskAlternate])
+    move(420, 320); wait(0.3); _ = both("43-screen-2-selected") // the keyboard follows the mouse to the other screen
+    let didScreen = copied { press(enter) }; wait(0.6)
+    let whole = didScreen ? board.data(forType: .png).flatMap(NSBitmapImageRep.init(data:)) : nil
+    let wide = ids.prefix(Int(n)).max { CGDisplayBounds($0).minX < CGDisplayBounds($1).minX }.flatMap { CGDisplayCopyDisplayMode($0)?.pixelWidth } ?? -1
+    check("⌃⌥2 copies the whole screen on the right", whole?.pixelsWide == wide, "\(whole?.pixelsWide ?? 0)x\(whole?.pixelsHigh ?? 0), that screen is \(wide) wide")
+    move(ox + 1200, 400); wait(0.3)
+
     openOverlay("again", "2", [.maskCommand, .maskShift])
     drag(ox + 120, 130, ox + 900, 640)
     press("a"); drag(ox + 640, 440, ox + 460, 320)
@@ -405,9 +512,9 @@ if until(12, { displays().count == 2 }) == nil {
         wait(1)
         for i in 1...5 { turnPage(40, times: 70); _ = both("47-retina-scrolling-\(i)"); log("mouse \(CGEvent(source: nil)?.location ?? .zero), darkshot windows \(windows("Darkshot").map { "\($0.name) \($0.frame)" })") }
         press(enter)
-        let took = until(20) { isOpen("Scrolling capture") || isOpen(overlay) }
+        let took = until(20) { isOpen("Screenshot,") || isOpen(overlay) }
         wait(1); _ = both("48-retina-editor")
-        check("scrolling on Retina", isOpen("Scrolling capture") && inFront() == "Darkshot", String(format: "%.1f s, \(inFront()) in front", took ?? -1))
+        check("scrolling on Retina", isOpen("Screenshot,") && inFront() == "Darkshot", String(format: "%.1f s, \(inFront()) in front", took ?? -1))
         let did = copied { press("c", .maskCommand) }; wait(0.6)
         let tall = did ? board.data(forType: .png) : nil
         try? tall?.write(to: out.appendingPathComponent("49-retina-scroll-result.png"))
@@ -415,6 +522,18 @@ if until(12, { displays().count == 2 }) == nil {
         check("Retina scroll result", (size?.pixelsHigh ?? 0) > 6000, "\(size?.pixelsWide ?? 0)x\(size?.pixelsHigh ?? 0)")
         wait(6); memory("a few seconds after a tall Retina capture")
         check("the app goes back to the menu bar", inFront() != "Darkshot", inFront())
+
+        openOverlay("recording on Retina", "g", [.maskControl, .maskShift])
+        drag(w.minX + 6, w.minY + 40, w.maxX - 7, w.maxY - 7)
+        move(w.midX, w.midY); wait(3.5); turnPage(-40, times: 40); _ = both("50-retina-recording")
+        let didRecord = copied { press("g", [.maskControl, .maskShift]) }; wait(0.5)
+        if didRecord, let gif = copiedGif() {
+            try? FileManager.default.copyItem(at: gif.file, to: out.appendingPathComponent("51-retina-recording.gif"))
+            let high = Int((1280 * (w.height - 47) / (w.width - 13)).rounded())
+            check("a big GIF is shrunk", gif.last.pixelsWide == 1280 && abs(gif.last.pixelsHigh - high) <= 1, "\(gif.last.pixelsWide)x\(gif.last.pixelsHigh), not 1280x\(high), \(gif.frames) frames")
+            let edges = [(gif.last.pixelsWide - 1, gif.last.pixelsHigh / 2), (0, gif.last.pixelsHigh / 2), (400, gif.last.pixelsHigh - 1)].map { gif.last.colorAt(x: $0, y: $1)?.brightnessComponent ?? 0 }
+            check("without a black edge", edges.allSatisfy { $0 > 0.6 }, "\(edges)")
+        } else { check("the Retina GIF is on the clipboard", false, "\(board.types?.map(\.rawValue) ?? [])") }
     }
 }
 pretend.terminate()

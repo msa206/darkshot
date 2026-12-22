@@ -9,6 +9,25 @@ struct PxPoint: Equatable {
     var center: CGPoint { CGPoint(x: CGFloat(x) + 0.5, y: CGFloat(y) + 0.5) }
 }
 
+extension CGPoint {
+    static func + (p: CGPoint, d: CGVector) -> CGPoint { CGPoint(x: p.x + d.dx, y: p.y + d.dy) }
+    static func - (a: CGPoint, b: CGPoint) -> CGVector { CGVector(dx: a.x - b.x, dy: a.y - b.y) }
+
+    func distance(to other: CGPoint) -> CGFloat { hypot(x - other.x, y - other.y) }
+
+    /// How far it is from the line between two other points.
+    func distance(from a: CGPoint, to b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y, squared = dx * dx + dy * dy
+        let along = squared == 0 ? 0 : max(0, min(1, ((x - a.x) * dx + (y - a.y) * dy) / squared))
+        return hypot(x - a.x - dx * along, y - a.y - dy * along)
+    }
+}
+
+extension CGRect {
+    /// The rectangle between two corners.
+    init(_ a: CGPoint, _ b: CGPoint) { self.init(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y)) }
+}
+
 /// A rectangle in picture pixels, counted from the top left. `right` and `bottom` are the first pixel outside it.
 struct PxRect: Equatable {
     var x: Int

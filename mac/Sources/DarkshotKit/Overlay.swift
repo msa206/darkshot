@@ -9,14 +9,36 @@ final class Overlay {
     init(_ shots: [ScreenShot], mode: OverlayMode, ink: RGB) {
         BackgroundCursor.allow()
         screens = shots.map { shot in
-            let view = OverlayView(picture: shot.picture, scale: shot.scale, mode: mode, ink: ink)
+            let view = OverlayView(picture: shot.picture, scale: shot.scale, mode: mode, ink: ink, windows: shot.windows)
             return (shot, view, OverlayWindow(view, on: shot.screen))
         }
         for (shot, view, _) in screens {
             view.onFinish = { [weak self] in self?.onFinish(shot, $0) }
             view.onSelect = { [weak self, weak view] in self?.screens.forEach { if $0.view !== view { $0.view.clearSelection() } } }
+            view.isSelectedElsewhere = { [weak self, weak view] in self?.screens.contains { $0.view !== view && $0.view.area != nil } ?? false }
             view.onSwitch = { [weak self, weak view] mode in self?.screens.forEach { if $0.view !== view { $0.view.setMode(mode) } } }
+            // The keyboard follows the mouse, but the selection can be on another screen.
+            view.onKeyWithoutSelection = { [weak self, weak view] event in
+                self?.screens.first(where: { $0.view !== view && $0.view.area != nil })?.view.pressKey(event) ?? false
+            }
         }
+    }
+
+    /// For a screen's own hotkey: selects that whole screen, counted from the left and starting at 1.
+    func selectScreen(_ number: Int) {
+        let order = Self.leftToRight(screens.map { $0.shot.screen.frame })
+        guard order.indices.contains(number - 1) else { return }
+        let target = screens[order[number - 1]]
+        if target.view.mode != .screenshot { setMode(.screenshot) }
+        target.view.selectAll()
+        target.window.makeKeyAndOrderFront(nil)
+        target.window.makeFirstResponder(target.view)
+    }
+
+    /// How the screens' hotkeys count them: from the left, and from the top for screens in the same column.
+    /// Takes frames the way macOS gives them, with y going up, and returns their indexes in that order.
+    nonisolated static func leftToRight(_ frames: [CGRect]) -> [Int] {
+        frames.indices.sorted { a, b in frames[a].minX != frames[b].minX ? frames[a].minX < frames[b].minX : frames[a].maxY > frames[b].maxY }
     }
 
     func show() {
@@ -38,7 +60,14 @@ final class Overlay {
         }
     }
 
-    func setMode(_ mode: OverlayMode) { screens.forEach { $0.view.setMode(mode) } }
+    /// The mode it's in, and whether something is selected.
+    var mode: OverlayMode { screens[0].view.mode }
+    var hasSelection: Bool { screens.contains { $0.view.area != nil } }
+
+    /// The screen with the selection comes last, because recording starts right away there.
+    func setMode(_ mode: OverlayMode) {
+        for hasArea in [false, true] { for screen in screens where (screen.view.area != nil) == hasArea { screen.view.setMode(mode) } }
+    }
 
     func hide() {
         screens.forEach { $0.window.orderOut(nil) }

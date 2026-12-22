@@ -97,22 +97,26 @@ public sealed class Toast : FloatingWindow
 public sealed class ScrollHud
 {
     private const string Start = "Scroll down inside the frame";
-    private readonly Frame _frame;
-    private readonly Pill _pill;
+    private readonly AreaFrame _frame;
+    private readonly AreaPill _pill;
     private readonly int _startHeight;
+
+    // As wide as the longest message, so the button stays where it is.
+    private readonly TextBlock _text = new() { Text = Start, VerticalAlignment = VerticalAlignment.Center, Width = 225, Margin = new(10, 0, 8, 1) };
 
     public ScrollHud(PxRect area, MonitorInfo monitor, Action done)
     {
         _startHeight = area.Height;
-        _frame = new Frame(area);
-        _pill = new Pill(area, monitor, done);
+        _frame = new AreaFrame(area);
+        _pill = new AreaPill(area, monitor, _text, AreaPill.Button("Done (Enter)", done));
     }
 
     /// <param name="lost">The page went by too fast to follow.</param>
     public void Update(int height, bool lost)
     {
-        _pill.Say(lost ? "Too fast. Scroll back up a little" : height <= _startHeight ? Start : $"Keep scrolling. {height:N0} px so far", lost);
-        _frame.Warn(lost);
+        _text.Text = lost ? "Too fast. Scroll back up a little" : height <= _startHeight ? Start : $"Keep scrolling. {height:N0} px so far";
+        _text.Foreground = lost ? Theme.Warning : Theme.Text;
+        _frame.Paint(lost ? Theme.Warning : Theme.Accent);
     }
 
     public void Close()
@@ -120,45 +124,105 @@ public sealed class ScrollHud
         _frame.Close();
         _pill.Close();
     }
+}
 
-    private sealed class Pill : FloatingWindow
+/// <summary>Shown while recording a GIF: a frame around the area, and a pill with the time, the size of the file and the buttons.</summary>
+public sealed class RecordHud
+{
+    private readonly AreaFrame _frame;
+    private readonly AreaPill _pill;
+    private readonly RecordBar _bar;
+
+    /// <param name="keys">What stops it too, for the button.</param>
+    public RecordHud(PxRect area, MonitorInfo monitor, string keys, Action stop, Action discard)
     {
-        // As wide as the longest message, so the button stays where it is.
-        private readonly TextBlock _text = new() { Text = Start, VerticalAlignment = VerticalAlignment.Center, Width = 225, Margin = new(10, 0, 8, 1) };
-
-        public void Say(string text, bool warning) => (_text.Text, _text.Foreground) = (text, warning ? Theme.Warning : Theme.Text);
-
-        public Pill(PxRect area, MonitorInfo monitor, Action done)
-        {
-            var button = new Button { Content = "Done (Enter)", Focusable = false };
-            button.Click += (_, _) => done();
-            Content = new FloatingPanel { Margin = new(14), Padding = new(6), Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { _text, button } } };
-            ShowOn(monitor, size =>
-            {
-                double x = area.X + (area.Width - size.Width) / 2, y = area.Bottom;
-                if (y + size.Height > monitor.WorkArea.Bottom) y = area.Y - size.Height;
-                if (y < monitor.WorkArea.Y) y = monitor.WorkArea.Bottom - size.Height;
-                return new(Math.Clamp(x, monitor.WorkArea.X, Math.Max(monitor.WorkArea.X, monitor.WorkArea.Right - size.Width)), y);
-            });
-        }
+        _bar = new RecordBar(keys, stop, discard);
+        _frame = new AreaFrame(area);
+        _pill = new AreaPill(area, monitor, _bar);
     }
 
-    private sealed class Frame : FloatingWindow
+    public void CountDown(int seconds) => _bar.CountDown(seconds);
+
+    public void Update(TimeSpan time, long bytes)
     {
-        private const int Thickness = 3;
-        private readonly Border _border = new() { BorderBrush = Theme.Accent, CornerRadius = new(2) };
+        _bar.Update(time, bytes);
+        _frame.Paint(Theme.Recording);
+    }
 
-        public void Warn(bool on) => _border.BorderBrush = on ? Theme.Warning : Theme.Accent;
+    public void Close()
+    {
+        _frame.Close();
+        _pill.Close();
+    }
+}
 
-        public Frame(PxRect area)
+internal sealed class RecordBar : StackPanel
+{
+    private readonly Ellipse _dot = new() { Width = 10, Height = 10, Fill = Theme.Accent, VerticalAlignment = VerticalAlignment.Center, Margin = new(10, 0, 0, 0) };
+    private readonly TextBlock _text = new() { VerticalAlignment = VerticalAlignment.Center, Width = 104, Margin = new(8, 0, 8, 1) };
+
+    public RecordBar(string keys, Action stop, Action discard)
+    {
+        Orientation = Orientation.Horizontal;
+        var stopButton = AreaPill.Button(keys.Length == 0 ? "Stop" : $"Stop ({keys})", stop);
+        var discardButton = AreaPill.Button("Discard", discard);
+        discardButton.Margin = new(6, 0, 0, 0);
+        foreach (var part in (UIElement[])[_dot, _text, stopButton, discardButton]) Children.Add(part);
+        CountDown(3);
+    }
+
+    public void CountDown(int seconds) => _text.Text = $"Starting in {seconds}";
+
+    public void Update(TimeSpan time, long bytes)
+    {
+        _text.Text = $"{(int)time.TotalMinutes}:{time.Seconds:00}   {SizeText(bytes)}";
+        _dot.Fill = Theme.Recording;
+    }
+
+    public static string SizeText(long bytes) => bytes < 1_000_000 ? $"{Math.Max(1, bytes / 1000)} KB" : $"{bytes / 1e6:0.0} MB";
+}
+
+/// <summary>A row of text and buttons next to an area of the screen: under it, or else above it, or else inside.</summary>
+internal sealed class AreaPill : FloatingWindow
+{
+    public AreaPill(PxRect area, MonitorInfo monitor, params UIElement[] parts)
+    {
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
+        foreach (var part in parts) row.Children.Add(part);
+        Content = new FloatingPanel { Margin = new(14), Padding = new(6), Child = row };
+        ShowOn(monitor, size =>
         {
-            SizeToContent = SizeToContent.Manual;
-            IsHitTestVisible = false;
-            Content = _border;
-            Show();
-            Native.AddExStyle(Handle, Native.WS_EX_TRANSPARENT); // clicks and scrolling go through it
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, area.X - Thickness, area.Y - Thickness, area.Width + Thickness * 2, area.Height + Thickness * 2, Native.SWP_NOACTIVATE);
-            _border.BorderThickness = new(Thickness / VisualTreeHelper.GetDpi(this).DpiScaleX);
-        }
+            double x = area.X + (area.Width - size.Width) / 2, y = area.Bottom;
+            if (y + size.Height > monitor.WorkArea.Bottom) y = area.Y - size.Height;
+            if (y < monitor.WorkArea.Y) y = monitor.WorkArea.Bottom - size.Height;
+            return new(Math.Clamp(x, monitor.WorkArea.X, Math.Max(monitor.WorkArea.X, monitor.WorkArea.Right - size.Width)), y);
+        });
+    }
+
+    public static Button Button(string text, Action click)
+    {
+        var button = new Button { Content = text, Focusable = false };
+        button.Click += (_, _) => click();
+        return button;
+    }
+}
+
+/// <summary>A line around an area of the screen, just outside of it. Clicks and scrolling go through.</summary>
+internal sealed class AreaFrame : FloatingWindow
+{
+    private const int Thickness = 3;
+    private readonly Border _border = new() { BorderBrush = Theme.Accent, CornerRadius = new(2) };
+
+    public void Paint(Brush brush) => _border.BorderBrush = brush;
+
+    public AreaFrame(PxRect area)
+    {
+        SizeToContent = SizeToContent.Manual;
+        IsHitTestVisible = false;
+        Content = _border;
+        Show();
+        Native.AddExStyle(Handle, Native.WS_EX_TRANSPARENT);
+        Native.SetWindowPos(Handle, Native.HWND_TOPMOST, area.X - Thickness, area.Y - Thickness, area.Width + Thickness * 2, area.Height + Thickness * 2, Native.SWP_NOACTIVATE);
+        _border.BorderThickness = new(Thickness / VisualTreeHelper.GetDpi(this).DpiScaleX);
     }
 }

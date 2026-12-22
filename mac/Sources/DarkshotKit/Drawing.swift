@@ -49,24 +49,33 @@ enum Tool: CaseIterable {
     var isSingleClick: Bool { self == .text || self == .step || self == .stamp }
 }
 
-/// What's been drawn on a picture, with undo, and which tool, color and size are up next.
-/// It knows nothing about views: whoever shows it listens to `onChange` and `onRedraw`.
+/// What's been drawn on a picture, with undo, and which tool, color and size are up next. Without a tool, what's already
+/// drawn can be changed. It knows nothing about views: whoever shows it listens to `onChange` and `onRedraw`.
 @MainActor
 final class Drawing {
     static let sizes = 1...20
 
     let picture: PixelBuffer
     /// How many picture pixels a "point" is, so a 4 looks the same on every screen.
-    var scale: CGFloat
+    let scale: CGFloat
 
     /// Everything undo brings back.
     private struct State { let items: [Annotation], typedNext: Int? }
 
-    /// The step or stamp being dragged: where it was, where it is now, and where the mouse took it.
-    private struct Held { let before: PlacedAnnotation; var now: PlacedAnnotation; let from: CGPoint }
+    /// The drawing being dragged: the way it was, the way it is now, and where the mouse took it.
+    private struct Held {
+        let before: Annotation
+        var now: Annotation
+        let from: CGPoint
+        /// The point of it being dragged, or nil when all of it moves.
+        let handle: Int?
+        var hasMoved: Bool { now !== before }
+    }
 
     /// The last digit, in case more follow. Without a step, it was for the next one.
     private struct Typed { let before: StepAnnotation?, after: StepAnnotation?, number: Int, time: Date }
+
+    private enum Edit { case resize, nudge }
 
     private(set) var items: [Annotation] = []
     private(set) var draft: Annotation?
@@ -74,31 +83,54 @@ final class Drawing {
     private(set) var preview: PlacedAnnotation?
     /// The crosshair at the mouse, around a dot as thick as the next line. Not outside the part that shows drawings.
     private(set) var brush: BrushTip?
+    /// What's around the selected drawing.
+    private(set) var marks: SelectionMarks?
     /// The mouse pointer while drawing.
     private var aim: BrushTip?
     private var past: [State] = [], future: [State] = []
     private var held: Held?
+    /// A few of the same small changes in a row are one undo.
+    private var lastEdit: (item: Annotation, edit: Edit)?
     private var typed: Typed?
     /// The number typed for the next step, until it's placed.
     private var typedNext: Int?
-    private var ink: RGB
-    private var marker = RGB(0xFFE000)
+    /// The text that's being changed in a text box. It's not shown in the picture meanwhile.
+    private(set) var retyped: TextAnnotation?
+    private var textInk: Ink
+    private var pen: RGB, marker = RGB(0xFFE000)
+    private var nextSize = 4
 
     /// Something the toolbar shows has changed.
     var onChange: () -> Void = {}
     /// This part of the picture, in pixels, looks different now.
     var onRedraw: (CGRect) -> Void = { _ in }
+    /// Someone wants to change this text. Typing needs a text field, so the view does that.
+    var onRetype: (TextAnnotation) -> Void = { _ in }
+    /// Whatever is being typed has to be done first.
+    var finishTyping: () -> Void = {}
 
     init(picture: PixelBuffer, ink: RGB, scale: CGFloat) {
-        (self.picture, self.ink, self.scale) = (picture, ink, scale)
+        (self.picture, pen, self.scale) = (picture, ink, scale)
+        textInk = Ink(color: ink, size: 4, scale: scale)
     }
 
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
 
     var tool: Tool? {
+        willSet { if newValue != tool { finishTyping() } }
         didSet {
             guard tool != oldValue else { return }
+            selected = nil
+            updatePreview()
+            onChange()
+        }
+    }
+
+    /// The drawing that the color, the size and the Delete key are for. Only while no tool is on.
+    var selected: Annotation? {
+        didSet {
+            guard selected !== oldValue else { return }
             updatePreview()
             onChange()
         }
@@ -118,67 +150,105 @@ final class Drawing {
         didSet { if pointer != oldValue { updatePreview() } }
     }
 
-    /// Steps and stamps can't be dragged out of this part, or out of the picture when it's nil.
+    /// A text box is open. Nothing under the mouse reacts then.
+    var isTyping = false {
+        didSet { if isTyping != oldValue { updatePreview() } }
+    }
+
+    /// Drawings can't be dragged out of this part, or out of the picture when it's nil.
     var limits: CGRect?
 
     private var area: CGRect { limits ?? picture.bounds.cgRect }
 
-    /// The highlighter remembers its own color, because red ink and a yellow marker is what people want.
+    /// What the next drawing gets. The highlighter remembers its own color, because red ink and a yellow marker is what people want.
+    private var nextInk: Ink { Ink(color: tool == .highlighter ? marker : pen, size: nextSize, scale: scale) }
+
+    /// The color and size the toolbar shows: of the text being changed, the selected drawing, or else the next one.
+    var shownInk: Ink {
+        if retyped != nil { return textInk }
+        guard let selected, var ink = selected.ink else { return nextInk }
+        if !selected.hasColor { ink.color = pen }
+        return ink
+    }
+
     var color: RGB {
-        get { tool == .highlighter ? marker : ink }
+        get { shownInk.color }
         set {
-            if tool == .highlighter { marker = newValue } else { ink = newValue }
+            if retyped != nil {
+                textInk.color = newValue
+            } else if let selected, selected.hasColor, var ink = selected.ink {
+                ink.color = newValue
+                change(selected, selected.with(ink))
+            } else if tool == .highlighter {
+                marker = newValue
+            } else {
+                pen = newValue
+            }
             updatePreview()
             onChange()
         }
     }
 
-    var size = 4 {
-        didSet {
-            size = max(Self.sizes.lowerBound, min(size, Self.sizes.upperBound))
-            guard size != oldValue else { return }
+    var size: Int {
+        get { shownInk.size }
+        set {
+            let value = max(Self.sizes.lowerBound, min(newValue, Self.sizes.upperBound))
+            guard value != size else { return }
+            if retyped != nil {
+                textInk.size = value
+            } else if let selected, var ink = selected.ink {
+                ink.size = value
+                change(selected, selected.with(ink), .resize)
+            } else {
+                nextSize = value
+            }
             updatePreview()
             onChange()
         }
     }
 
-    private var lineWidth: CGFloat { CGFloat(size) * scale }
-    private var markerWidth: CGFloat { (CGFloat(size) * 4 + 4) * scale }
+    /// False when the scroll wheel has nothing to change: the blocks of the pixelate tool have one size.
+    var hasSize: Bool { if let selected { selected.ink != nil } else { tool != .pixelate } }
+
     private var blockSize: Int { Int((14 * scale).rounded()) } // always the same, it has nothing to do with the line
-    var textSize: CGFloat { (10 + CGFloat(size) * 2.5) * scale }
 
     func toggle(_ other: Tool) { tool = tool == other ? nil : other }
 
+    /// Starts with the drawings of a picture that was finished before.
+    func load(_ items: [Annotation]) { show(items.map { ($0 as? PixelateAnnotation)?.on(picture) ?? $0 }) }
+
     // MARK: The mouse, in picture pixels
 
-    func press(_ p: CGPoint) {
-        if let item = item(at: p) {
-            held = Held(before: item, now: item, from: p)
+    /// - Parameter clicks: 2 for the second press of a double-click, which opens a text to change it.
+    func press(_ p: CGPoint, clicks: Int = 1) {
+        let handle = handle(at: p), item = handle != nil ? selected : item(at: p)
+        if tool == nil { selected = item }
+        if clicks == 2, let text = item as? TextAnnotation { onRetype(text); return }
+        if let item {
+            held = Held(before: item, now: item, from: p, handle: handle)
             updatePreview()
             return
         }
-        let line = lineWidth
         switch tool {
         case .step:
-            let step = nextStep(at: p)
+            let step = StepAnnotation(center: p, number: nextNumber, ink: nextInk)
             remember()
             typedNext = nil
             show(items + [step])
-        case .stamp: add(nextStamp(at: p))
-        case .arrow: draft = ArrowAnnotation(start: p, color: color, width: line)
-        case .box: draft = BoxAnnotation(start: p, color: color, width: line)
-        case .line: draft = LineAnnotation(start: p, color: color, width: line)
-        case .pen: draft = StrokeAnnotation(start: p, color: color, width: line, isHighlighter: false, scale: scale)
-        case .highlighter: draft = StrokeAnnotation(start: p, color: color, width: markerWidth, isHighlighter: true, scale: scale)
-        case .pixelate: draft = PixelateAnnotation(picture: picture, start: p, block: blockSize)
-        case .text, nil: break // typing needs a text field, so the view does that
+        case .stamp: add(StampAnnotation(center: p, stamp: stamp, ink: nextInk))
+        case .arrow: draft = ArrowAnnotation(start: p, end: p, ink: nextInk)
+        case .box: draft = BoxAnnotation(start: p, end: p, ink: nextInk)
+        case .line: draft = LineAnnotation(start: p, end: p, ink: nextInk)
+        case .pen, .highlighter: draft = StrokeAnnotation(start: p, ink: nextInk, isHighlighter: tool == .highlighter)
+        case .pixelate: draft = PixelateAnnotation(picture: picture, start: p, end: p, block: blockSize)
+        case .text, nil: break // the view opens a text box
         }
         aim = nextBrush(at: p)?.drawing(at: p)
         updatePreview()
     }
 
     func drag(_ p: CGPoint, straight: Bool) {
-        if held != nil { moveHeld(to: p); return }
+        if held != nil { moveHeld(to: p, straight: straight); return }
         guard let draft else {
             if pointer != nil { pointer = p } // Esc dropped the drawing, and the button is still down
             return
@@ -192,9 +262,12 @@ final class Drawing {
 
     func release(_ p: CGPoint, straight: Bool) {
         if held != nil {
-            moveHeld(to: p)
+            moveHeld(to: p, straight: straight)
+            let released = held
             held = nil
             updatePreview()
+            // With the text tool, a click on a text opens it.
+            if tool == .text, let released, !released.hasMoved, let text = released.now as? TextAnnotation { onRetype(text) }
             return
         }
         guard let finished = draft else { return }
@@ -203,12 +276,12 @@ final class Drawing {
         if !finished.isEmpty { add(finished) }
     }
 
-    /// Drops what's being drawn, or puts the step or stamp being dragged back.
+    /// Drops what's being drawn, or puts the drawing being dragged back.
     @discardableResult
     func cancelDraft() -> Bool {
         if let held {
             self.held = nil
-            if held.now !== held.before, let state = past.popLast() { restore(state) } else { updatePreview() }
+            if held.hasMoved, let state = past.popLast() { restore(state) } else { updatePreview() }
             return true
         }
         guard let dropped = draft else { return false }
@@ -220,7 +293,7 @@ final class Drawing {
 
     // MARK: The list
 
-    func add(_ item: Annotation) {
+    private func add(_ item: Annotation) {
         remember()
         show(items + [item])
     }
@@ -231,24 +304,44 @@ final class Drawing {
     private func remember() {
         past.append(current)
         future.removeAll()
-        typed = nil
+        (typed, lastEdit) = (nil, nil)
     }
 
     private func restore(_ state: State) {
-        (typedNext, typed, held) = (state.typedNext, nil, nil)
+        // What was selected stays selected, the way it was then. When something was added or erased, it may be gone.
+        let index = items.count == state.items.count ? items.firstIndex { $0 === selected } : nil
+        (typedNext, typed, held, lastEdit) = (state.typedNext, nil, nil, nil)
         show(state.items)
+        selected = index.map { state.items[$0] }
     }
 
     func undo() {
+        if retyped != nil { finishTyping() }
         guard let state = past.popLast() else { return }
         future.append(current)
         restore(state)
     }
 
     func redo() {
+        if retyped != nil { finishTyping() }
         guard let state = future.popLast() else { return }
         past.append(current)
         restore(state)
+    }
+
+    /// Puts a changed drawing in the place of the old one.
+    /// - Parameter edit: when the last change was the same kind of small step, undo takes them back together.
+    private func change(_ item: Annotation, _ changed: Annotation, _ edit: Edit? = nil) {
+        let isMore = edit != nil && lastEdit?.item === item && lastEdit?.edit == edit
+        if !isMore { remember() }
+        replace(item, with: changed)
+        lastEdit = edit.map { (changed, $0) }
+    }
+
+    private func replace(_ item: Annotation, with changed: Annotation) {
+        let wasSelected = selected === item
+        show(items.map { $0 === item ? changed : $0 })
+        if wasSelected { selected = changed }
     }
 
     /// Swaps the items, and redraws only what's different.
@@ -261,12 +354,25 @@ final class Drawing {
         onChange()
     }
 
-    // MARK: Numbered steps and stamps
+    // MARK: Changing what's drawn
 
-    private var steps: [StepAnnotation] { items.compactMap { $0 as? StepAnnotation } }
+    /// The drawing under the mouse, or the one being dragged. The tools that draw lines go over them instead.
+    var pointedItem: Annotation? {
+        if let held { return held.now }
+        guard let pointer, !isTyping else { return nil }
+        return handle(at: pointer) != nil ? selected : item(at: pointer)
+    }
 
-    /// The step or stamp under the mouse, or the one being dragged. Other tools draw over them instead.
-    var pointedItem: PlacedAnnotation? { held?.now ?? pointer.flatMap { item(at: $0) } }
+    /// Which way the point under the mouse goes, or the one being dragged. Nil when it would move the whole drawing.
+    var pointedGrip: Grip? {
+        if let held { return held.handle.map { held.now.handles[$0].grip } }
+        guard let pointer, !isTyping, let handle = handle(at: pointer) else { return nil }
+        return selected?.handles[handle].grip
+    }
+
+    var isHolding: Bool { held != nil }
+    /// True once the drawing being dragged is somewhere else. Until then, it may just be a click.
+    var isMoving: Bool { held?.hasMoved == true }
 
     /// True while the canvas draws the mouse pointer itself, as the next step or stamp, or the next line's thickness.
     var replacesCursor: Bool { showsNextItem || brush != nil }
@@ -274,38 +380,32 @@ final class Drawing {
     /// True while the next step or stamp follows the mouse.
     var showsNextItem: Bool { preview != nil }
 
-    /// The typed number, or else the first one that's free after the last step placed.
-    var nextNumber: Int {
-        if let typedNext { return typedNext }
-        let taken = steps.map(\.number)
-        var next = (taken.last ?? 0) + 1
-        while taken.contains(next) { next += 1 }
-        return next
-    }
-
-    private func nextStep(at p: CGPoint) -> StepAnnotation {
-        StepAnnotation(center: p, number: nextNumber, color: color, radius: (8 + CGFloat(size) * 1.5) * scale)
-    }
-
-    private func nextStamp(at p: CGPoint) -> StampAnnotation {
-        StampAnnotation(center: p, stamp: stamp, radius: (9 + CGFloat(size) * 2) * scale)
-    }
-
-    /// With no tool, steps and stamps can be moved. With one of them, only that kind.
-    private func item(at p: CGPoint) -> PlacedAnnotation? {
-        let placed = items.compactMap { $0 as? PlacedAnnotation }
-        switch tool {
-        case nil: return placed.last { $0.contains(p) }
-        case .step: return placed.last { $0 is StepAnnotation && $0.contains(p) }
-        case .stamp: return placed.last { $0 is StampAnnotation && $0.contains(p) }
-        default: return nil
+    /// Without a tool, everything can be changed. With steps, stamps or text, only that kind.
+    private func item(at p: CGPoint) -> Annotation? {
+        items.last { item in
+            switch tool {
+            case nil: break
+            case .step: guard item is StepAnnotation else { return false }
+            case .stamp: guard item is StampAnnotation else { return false }
+            case .text: guard item is TextAnnotation else { return false }
+            default: return false
+            }
+            return item.contains(p, reach: 5 * scale)
         }
+    }
+
+    /// The point of the selected drawing that a press would drag.
+    private func handle(at p: CGPoint) -> Int? {
+        guard let selected else { return nil }
+        let reach = min(8 * scale, max(selected.outline.width, selected.outline.height) / 4) // leaves room to grab a small one in between
+        let near = selected.handles.enumerated().map { (index: $0, distance: $1.at.distance(to: p)) }.filter { $0.distance <= reach }
+        return near.min { $0.distance < $1.distance }?.index
     }
 
     private func nextBrush(at p: CGPoint) -> BrushTip? {
         switch tool {
-        case .arrow, .box, .line, .pen: BrushTip(center: p, width: lineWidth, color: color, isHighlighter: false, scale: scale)
-        case .highlighter: BrushTip(center: p, width: markerWidth, color: color, isHighlighter: true, scale: scale)
+        case .arrow, .box, .line, .pen: BrushTip(center: p, width: nextInk.line, color: color, isHighlighter: false, scale: scale)
+        case .highlighter: BrushTip(center: p, width: nextInk.marker, color: color, isHighlighter: true, scale: scale)
         case .text, .step, .stamp, .pixelate, nil: nil
         }
     }
@@ -318,43 +418,78 @@ final class Drawing {
 
         let before = preview
         preview = nil
-        if let pointer, pointedItem == nil {
-            if tool == .step { preview = nextStep(at: pointer) } else if tool == .stamp { preview = nextStamp(at: pointer) }
+        if let pointer, !isTyping, pointedItem == nil {
+            if tool == .step { preview = StepAnnotation(center: pointer, number: nextNumber, ink: nextInk) }
+            if tool == .stamp { preview = StampAnnotation(center: pointer, stamp: stamp, ink: nextInk) }
         }
         if let before { onRedraw(before.bounds) }
         if let preview { onRedraw(preview.bounds) }
+
+        let marked = retyped == nil ? selected : nil
+        guard marks?.item !== marked else { return }
+        if let marks { onRedraw(marks.bounds) }
+        marks = marked.map { SelectionMarks($0, scale: scale) }
+        if let marks { onRedraw(marks.bounds) }
     }
 
-    private func moveHeld(to p: CGPoint) {
+    private func moveHeld(to p: CGPoint, straight: Bool) {
         guard let held else { return }
-        let dx = p.x - held.from.x, dy = p.y - held.from.y
-        if held.now === held.before {
-            if hypot(dx, dy) < 3 * scale { return } // a click that slipped a little
-            remember()
-        }
-        let center = held.before.center
-        let moved = held.before.moved(to: CGPoint(x: min(max(center.x + dx, area.minX), area.maxX), y: min(max(center.y + dy, area.minY), area.maxY)))
+        let by = p - held.from
+        if !held.hasMoved && hypot(by.dx, by.dy) < 3 * scale { return } // a click that slipped a little
+        let moved = if let handle = held.handle { held.before.reshaped(handle, to: held.before.handles[handle].at + by, straight: straight) }
+            else { held.before.moved(by: keepInside(held.before, by)) }
+        if moved.isEmpty { return } // squeezed to nothing
+        if !held.hasMoved { remember() }
         self.held?.now = moved
-        show(items.map { item -> Annotation in item === held.now ? moved : item })
+        replace(held.now, with: moved)
     }
 
-    /// Removes the step or stamp under the mouse. The steps that count on from it move up, so 1 2 3 4 without the 2 is
+    /// The middle can't leave the part that shows drawings, or there would be nothing left to grab.
+    private func keepInside(_ item: Annotation, _ by: CGVector) -> CGVector {
+        let x = item.outline.midX, y = item.outline.midY
+        return CGVector(dx: max(min(0, area.minX - x), min(by.dx, max(0, area.maxX - x))), dy: max(min(0, area.minY - y), min(by.dy, max(0, area.maxY - y))))
+    }
+
+    /// Moves the selected drawing by a few pixels.
+    func nudge(_ dx: Int, _ dy: Int) -> Bool {
+        guard let selected, held == nil else { return false }
+        let by = keepInside(selected, CGVector(dx: dx, dy: dy))
+        if by.dx != 0 || by.dy != 0 { change(selected, selected.moved(by: by), .nudge) }
+        return true
+    }
+
+    /// Removes the drawing under the mouse. The steps that count on from a step move up, so 1 2 3 4 without the 2 is
     /// 1 2 3. Numbers after a gap stay as they are, because that gap was made on purpose.
+    /// - Parameter orSelected: when there's nothing under the mouse, remove the selected one.
     @discardableResult
-    func eraseItem() -> Bool {
-        guard let erased = pointedItem else { return false }
+    func eraseItem(orSelected: Bool = false) -> Bool {
+        guard let erased = pointedItem ?? (orSelected ? selected : nil) else { return false }
         remember()
         held = nil
+        if selected === erased { selected = nil }
         let rest = items.filter { $0 !== erased }
         guard let step = erased as? StepAnnotation else { show(rest); return true }
         let taken = Set(rest.compactMap { ($0 as? StepAnnotation)?.number })
         var last = step.number
         if !taken.contains(last) { while taken.contains(last + 1) { last += 1 } }
+        let index = rest.firstIndex { $0 === selected }
         show(rest.map { item -> Annotation in
             guard let other = item as? StepAnnotation, other.number > step.number, other.number <= last else { return item }
             return other.renumbered(other.number - 1)
         })
+        if let index { selected = items[index] }
         return true
+    }
+
+    // MARK: Numbered steps and stamps
+
+    /// The typed number, or else the first one that's free after the last step placed.
+    var nextNumber: Int {
+        if let typedNext { return typedNext }
+        let taken = items.compactMap { ($0 as? StepAnnotation)?.number }
+        var next = (taken.last ?? 0) + 1
+        while taken.contains(next) { next += 1 }
+        return next
     }
 
     /// Changes the number under the mouse, or else the next one. Digits typed quickly make one number. With stamps,
@@ -380,8 +515,7 @@ final class Drawing {
         if let old = before {
             if old.number != number {
                 let changed = old.renumbered(number)
-                remember()
-                show(items.map { item -> Annotation in item === old ? changed : item })
+                change(old, changed)
                 after = changed
             }
         } else {
@@ -390,5 +524,35 @@ final class Drawing {
         }
         typed = Typed(before: before, after: after, number: number, time: time)
         return true
+    }
+
+    // MARK: Typing
+
+    /// A text is open in a text box. The color and size are for that one until `place` puts it back.
+    func retype(_ text: TextAnnotation) {
+        (retyped, textInk) = (text, text.ink ?? nextInk)
+        onRedraw(text.bounds)
+        updatePreview()
+        onChange()
+    }
+
+    /// Puts what was typed in the picture: as a new text, or in the place of the one that was opened.
+    func place(_ text: TextAnnotation) {
+        guard let old = retyped else {
+            if text.isEmpty { onChange() } else { add(text) }
+            return
+        }
+        retyped = nil
+        if text.isEmpty { // without letters it's gone
+            remember()
+            if selected === old { selected = nil }
+            show(items.filter { $0 !== old })
+        } else if text.text != old.text || text.ink != old.ink {
+            change(old, text)
+        } else {
+            onRedraw(old.bounds)
+            updatePreview()
+            onChange()
+        }
     }
 }

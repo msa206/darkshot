@@ -53,11 +53,12 @@ public class FloatingPanel : Border
         : new Rectangle { Height = 1, Fill = Theme.Line, Margin = new(6, 4, 6, 4) };
 }
 
-/// <summary>Drawing tools, color and size, undo and redo.</summary>
+/// <summary>Drawing tools, color and size, undo and redo. Without a drawing tool, what's already drawn can be changed.</summary>
 public sealed class ToolStrip : FloatingPanel
 {
     public static readonly IReadOnlyList<(Tool Tool, string Label, Key Key, Geometry Icon)> Tools =
     [
+        (Tool.None, "Move and change", Key.V, Icons.Select),
         (Tool.Arrow, "Arrow", Key.A, Icons.Arrow), (Tool.Box, "Box", Key.R, Icons.Box),
         (Tool.Line, "Line", Key.L, Icons.Line), (Tool.Pen, "Pen", Key.P, Icons.Pen),
         (Tool.Highlighter, "Highlighter", Key.H, Icons.Highlighter), (Tool.Text, "Text", Key.T, Icons.Text),
@@ -89,7 +90,7 @@ public sealed class ToolStrip : FloatingPanel
         foreach (var (stamp, name) in StampAnnotation.All)
         {
             var picture = new DrawingGroup();
-            using (var dc = picture.Open()) new StampAnnotation(stamp == Stamp.Pointer ? new(6.5, 0) : new(12, 12), stamp, 10).Draw(dc);
+            using (var dc = picture.Open()) new StampAnnotation(stamp == Stamp.Pointer ? new(6.5, 0) : new(12, 12), stamp, new(default, 4, 10 / 17.0)).Draw(dc); // 10 pixels around the middle
             var button = new IconButton(name, (_stamps.Count + 1).ToString(), null)
             {
                 Content = new Image { Source = new DrawingImage(picture), Width = 20, Height = 20 },
@@ -149,6 +150,7 @@ public sealed class ActionStrip : FloatingPanel
             var (label, keys, icon) = action switch
             {
                 OverlayAction.Scroll => ("Scrolling capture", "S", Icons.Scroll),
+                OverlayAction.Record => ("Record a GIF", "F", Icons.Record),
                 OverlayAction.GrabText => ("Copy the text in it", "G", Icons.GrabText),
                 OverlayAction.CopyPath => ("Save and copy file path", "Ctrl Shift C", Icons.Path),
                 OverlayAction.Save => ("Save", "Ctrl S", Icons.Save),

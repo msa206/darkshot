@@ -45,9 +45,21 @@ public sealed class HotkeyBox : Button
         set { field = value; Refresh(); }
     } = Hotkey.None;
 
+    /// <summary>
+    /// Above 0 for the box of the screens: it takes a number key, and stands for that many hotkeys, the same keys with 1, 2, 3 and so on.
+    /// </summary>
+    public int Numbers
+    {
+        get;
+        set { field = value; Refresh(); }
+    }
+
+    /// <summary>Every hotkey this box stands for.</summary>
+    public IEnumerable<Hotkey> Hotkeys => Numbers > 0 ? Value.Numbered(Numbers) : Value.IsNone ? [] : [Value];
+
     private void Refresh(string? prompt = null)
     {
-        Content = prompt ?? (IsRecording ? "Press keys" : Value.Display);
+        Content = prompt ?? (IsRecording ? "Press keys" : Numbers > 0 ? Value.NumberedDisplay(Numbers) : Value.Display);
         Foreground = IsRecording ? Theme.Accent : Value.IsNone ? Theme.Muted : Theme.Text;
         BorderBrush = IsRecording ? Theme.Accent : Theme.Line;
     }
@@ -100,6 +112,11 @@ public sealed class HotkeyBox : Button
         if (_held == ModifierKeys.None && key == Key.Escape) { Stop(); return; }
         bool clear = _held == ModifierKeys.None && (key is Key.Back or Key.Delete);
         var pressed = clear ? Hotkey.None : new Hotkey(_held, key);
+        if (!clear && Numbers > 0)
+        {
+            if (key is not ((>= Key.D0 and <= Key.D9) or (>= Key.NumPad0 and <= Key.NumPad9))) { Refresh("Press a number too"); return; }
+            pressed = pressed with { Key = Key.D1 }; // any number will do: it's kept as the one for the first screen
+        }
         if (!clear && !pressed.IsAllowed) { Refresh("Add Ctrl, Alt or Win"); return; }
         Value = pressed;
         Stop();

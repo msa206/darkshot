@@ -1,6 +1,6 @@
 # Darkshot
 
-A screenshot tool for Windows and Mac. Press a key, drag, draw if you want, copy.
+A screenshot tool for Windows and Mac. Press a key, drag, draw if you want, copy. It records GIFs too.
 It lives in the tray or menu bar, and everything happens on your computer: nothing is uploaded.
 
 Both versions do the same things, but each is its own app made for its system: C# and WPF in `windows/`, Swift and AppKit
@@ -11,6 +11,9 @@ in `mac/`.
 | Anywhere | Windows | Mac |
 |---|---|---|
 | Take a screenshot | `PrtScn` or `Win Shift Z` | `⌘ ⇧ 2` or `⌃ ⇧ Z` |
+| Take a screenshot of one screen, with all of it selected. `1` is the screen on the left | `Alt 1`, `2`, `3`… | `⌃ ⌥ 1`, `2`, `3`… |
+| Open the last screenshot again, to change its drawings or copy it once more | `Ctrl Alt PrtScn` | `⌃ ⌥ Z` |
+| Record a GIF. The same keys stop it | `Win Shift G` | `⌃ ⇧ G` |
 | Copy text from the screen | `Ctrl PrtScn` | `⌃ ⇧ T` |
 | Pick a color | `Shift PrtScn` | `⌃ ⇧ C` |
 | Ruler | `Ctrl Shift PrtScn` | `⌃ ⇧ R` |
@@ -19,24 +22,30 @@ All of these can be changed in Settings.
 
 | While taking a screenshot | |
 |---|---|
+| Click a window | Select it |
 | `Ctrl C` / `⌘ C`, `Enter`, or double-click | Copy |
 | `Ctrl S` / `⌘ S` | Save |
 | `Ctrl Shift C` / `⇧ ⌘ C` | Save and copy the file path |
 | `G` | Copy the text in the selection |
 | `S` | Scrolling capture. You scroll down, Darkshot joins what goes by into one tall picture. `Enter` when you're done |
+| `F` | Record the selection as a GIF. It starts after 3 seconds, and ends up in the folder and on the clipboard |
 | `Ctrl A` / `⌘ A` | Select the whole screen. On Windows, again for all screens |
 | `C` | Color picker, with the pixels around the mouse zoomed in. `C` again goes back |
 | `M` | Switch to the ruler |
 | `A` `R` `L` `P` `H` `T` `N` `I` `B` | Arrow, box, line, pen, highlighter, text, numbered steps, stamps, pixelate |
 | `N`, then type a number | Continue the steps from that number. Point at a step first to change that one |
 | `I`, then `1` to `6` | Pick a stamp: check, cross, warning, question, star or mouse pointer |
-| Drag a step or stamp | Move it |
-| Right-click a step or stamp, or point at it and press `Delete` | Erase it. The steps after it move up |
+| `V` | Change what's drawn. Click a drawing to select it, then drag it or use the arrow keys to move it |
+| Drag a dot on the selected drawing | Reshape it |
+| Pick a color or scroll with a drawing selected | Give it that color, or make it thinner or thicker |
+| Double-click a text | Type in it again |
+| Right-click a drawing, or select it and press `Delete` | Erase it. When it's a step, the ones after it move up |
 | Scroll wheel | Thinner or thicker. The dot at the mouse is as thick as the line |
 | `Shift` while drawing | Straight lines and squares |
 | `Ctrl Z`, `Ctrl Y` / `⌘ Z`, `⇧ ⌘ Z` | Undo, redo |
 | Arrow keys | Move the selection. With `Shift` resize it, with `Ctrl` / `⌘` go 10 pixels at a time |
 | Right-click anywhere else | Step back: put the tool away, clear the selection, close |
+| `Esc` | Let go of the selected drawing, or else close |
 
 ## Install on a Mac
 
@@ -86,6 +95,10 @@ there. `OverlayView` is what you see after pressing the key: it has all the mous
 was chosen, so tests can use it without a screen. `Stitcher` joins the frames of a scrolling capture.
 
 **If you fix something in `Stitcher`, fix it in both.** They're the same code in two languages, with the same tests.
+
+`GifRecorder` films an area and `GifWriter` turns it into a GIF on the way. Each frame only holds the pixels that changed, so
+a still screen costs nothing. GIFs are at most 1280 pixels wide or high, 3 minutes long and 100 MB. **These two are the same
+in both versions as well.**
 
 Things that aren't obvious on Windows:
 

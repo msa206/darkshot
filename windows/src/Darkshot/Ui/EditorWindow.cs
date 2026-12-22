@@ -7,7 +7,10 @@ using System.Windows.Media;
 
 namespace Darkshot;
 
-/// <summary>Shows a scrolling capture, which is too tall for the overlay, with the same tools and shortcuts.</summary>
+/// <summary>
+/// The same tools and shortcuts in a window, for a picture that can't be shown where it was taken: a scrolling capture is
+/// too tall, and the monitors may have changed before a screenshot is opened again.
+/// </summary>
 public sealed class EditorWindow : Window
 {
     private const int TileHeight = 2048;
@@ -24,12 +27,13 @@ public sealed class EditorWindow : Window
     private double _zoom = 1;
     private bool _finished;
 
-    public EditorWindow(PixelBuffer picture, Color ink)
+    /// <param name="items">What's already drawn on it.</param>
+    public EditorWindow(PixelBuffer picture, Color ink, IReadOnlyList<Annotation>? items = null)
     {
         _picture = picture;
-        Title = $"Scrolling capture, {picture.Width} × {picture.Height}";
+        Title = $"Screenshot, {picture.Width} × {picture.Height}";
         Background = Theme.Brush(0x12, 0x13, 0x15);
-        (MinWidth, MinHeight) = (900, 360); // room for the toolbar with the stamps open
+        (MinWidth, MinHeight) = (940, 360); // room for the toolbar with the stamps open
         FontFamily = Theme.Font;
         Foreground = Theme.Text;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -43,6 +47,7 @@ public sealed class EditorWindow : Window
         }
         _annotations = new AnnotationCanvas(picture, ink) { Width = picture.Width, Height = picture.Height, ClipToBounds = true };
         (_page.Width, _page.Height) = (picture.Width, picture.Height);
+        if (items != null) _annotations.Load(items);
         _page.Children.Add(tiles);
         _page.Children.Add(_annotations);
         _scroller.Content = _page;
@@ -109,7 +114,7 @@ public sealed class EditorWindow : Window
         Native.SetFlag(new WindowInteropHelper(this).Handle, Native.DWMWA_USE_IMMERSIVE_DARK_MODE, true);
         var monitor = MonitorInfo.UnderCursor();
         double w = monitor.WorkArea.Width / monitor.Scale, h = monitor.WorkArea.Height / monitor.Scale;
-        Width = Math.Clamp(_picture.Width / monitor.Scale + 60, Math.Min(900, w), w * 0.9);
+        Width = Math.Clamp(_picture.Width / monitor.Scale + 60, Math.Min(940, w), w * 0.9);
         Height = h * 0.88;
     }
 
@@ -146,7 +151,7 @@ public sealed class EditorWindow : Window
         if (e.OriginalSource is DependencyObject d && IsInTextBox(d)) return;
         Focus();
         _page.CaptureMouse();
-        _annotations.PointerDown(e.GetPosition(_page));
+        _annotations.PointerDown(e.GetPosition(_page), e.ClickCount);
         if (_annotations.IsTyping) _page.ReleaseMouseCapture();
         UpdateCursor();
         e.Handled = true;
@@ -167,8 +172,14 @@ public sealed class EditorWindow : Window
         {
             if (_paletteFrame.Visibility == Visibility.Visible) TogglePalette(false);
             else if (_annotations.CancelDraft()) UpdateCursor();
+            else if (_annotations.Selected != null) _annotations.Selected = null;
             else Close();
             e.Handled = true;
+        }
+        else if (e.Key is Key.Left or Key.Right or Key.Up or Key.Down)
+        {
+            int step = mods.HasFlag(ModifierKeys.Control) ? 10 : 1;
+            e.Handled = _annotations.Nudge(e.Key == Key.Left ? -step : e.Key == Key.Right ? step : 0, e.Key == Key.Up ? -step : e.Key == Key.Down ? step : 0);
         }
         else if (Shortcuts.ActionFor(e.Key, mods) is { } action) { Choose(action); e.Handled = true; }
         else e.Handled = Shortcuts.Edit(e.Key, mods, _tools, _annotations, e.IsRepeat);
@@ -191,11 +202,11 @@ public sealed class EditorWindow : Window
 
     private void UpdateCursor() => _page.Cursor = _annotations.Tool switch
     {
-        _ when _annotations.PointedItem != null => Cursors.Hand,
+        _ when _annotations.PointedCursor is { } pointed => pointed,
         _ when _annotations.ReplacesCursor => Cursors.None,
         Tool.None => Cursors.Arrow,
         Tool.Text => Cursors.IBeam,
-        _ => Cursors.Cross,
+        _ => Crosshair.At(VisualTreeHelper.GetDpi(this).DpiScaleX),
     };
 
     private void Choose(OverlayAction action)

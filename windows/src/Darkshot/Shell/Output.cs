@@ -21,17 +21,17 @@ public static class Output
     }
 
     /// <summary>Saves with the date and time as the name and returns the full path. Never overwrites.</summary>
-    public static string SaveToFolder(byte[] png, string folder, DateTime when)
+    public static string SaveToFolder(byte[] picture, string folder, DateTime when, string extension = ".png")
     {
         Directory.CreateDirectory(folder);
         string name = when.ToString("yyyy-MM-dd_HH-mm-ss"); // no spaces, so the path pastes cleanly into a terminal
         for (int i = 1; ; i++)
         {
-            string path = Path.Combine(folder, i == 1 ? $"{name}.png" : $"{name}_{i}.png");
+            string path = Path.Combine(folder, i == 1 ? name + extension : $"{name}_{i}{extension}");
             try
             {
                 using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write);
-                file.Write(png);
+                file.Write(picture);
                 return path;
             }
             catch (IOException) when (File.Exists(path) && i < 1000) { }
@@ -41,6 +41,20 @@ public static class Output
     /// <summary>Puts the picture on the clipboard as PNG for modern apps and as a plain bitmap for everything else.</summary>
     public static void CopyImage(PixelBuffer picture, byte[] png) =>
         SetClipboard((Native.RegisterClipboardFormat("PNG"), png), (Native.CF_DIB, ToDib(picture)));
+
+    /// <summary>Puts a file on the clipboard, like copying it in Explorer. It's the only way to paste a GIF that still moves.</summary>
+    public static void CopyFile(string path) => SetClipboard((Native.CF_HDROP, ToFileList(path)));
+
+    /// <summary>The clipboard's own layout for files: a header, then the paths, with an empty one at the end.</summary>
+    internal static byte[] ToFileList(string path)
+    {
+        const int headerSize = 20;
+        byte[] list = new byte[headerSize + (path.Length + 2) * 2];
+        list[0] = headerSize; // where the paths start
+        list[16] = 1; // they're in Unicode
+        MemoryMarshal.AsBytes(path.AsSpan()).CopyTo(list.AsSpan(headerSize));
+        return list;
+    }
 
     public static void CopyText(string text) =>
         SetClipboard((Native.CF_UNICODETEXT, [.. MemoryMarshal.AsBytes(text.AsSpan()), 0, 0]));

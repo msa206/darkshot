@@ -29,6 +29,8 @@ final class CanvasView: NSView {
         super.init(frame: .zero)
         tiles.forEach(addSubview)
         drawing.onRedraw = { [weak self] area in self?.tiles.forEach { $0.redraw(area) } }
+        drawing.onRetype = { [weak self] in self?.retype($0) }
+        drawing.finishTyping = { [weak self] in self?.commitTyping() }
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -49,24 +51,46 @@ final class CanvasView: NSView {
 
     private var pixelsPerPoint: CGFloat { bounds.width > 0 ? CGFloat(drawing.picture.width) / bounds.width : 1 }
 
+    /// The mouse cursor for what's under the mouse, or nil when nothing is.
+    var pointedCursor: NSCursor? {
+        guard drawing.pointedItem != nil else { return nil }
+        if let grip = drawing.pointedGrip { return .resizing(grip) ?? (drawing.isHolding ? .closedHand : .openHand) }
+        if drawing.tool == .text && !drawing.isMoving { return .iBeam } // a click changes the text
+        return drawing.isHolding ? .closedHand : .pointingHand
+    }
+
     // MARK: Typing
 
     /// Opens a text box with its first line centered on this pixel.
     func startTyping(at p: CGPoint) {
-        let scale = pixelsPerPoint, font = TextAnnotation.font(drawing.textSize / scale)
+        let scale = pixelsPerPoint, font = TextAnnotation.font(drawing.shownInk.text / scale)
         let lineHeight = NSLayoutManager().defaultLineHeight(for: font)
-        let editor = TypingView.make(frame: CGRect(x: (p.x / scale).rounded(), y: (p.y / scale - lineHeight / 2).rounded(), width: 40, height: lineHeight))
+        openEditor(at: CGPoint(x: (p.x / scale).rounded(), y: (p.y / scale - lineHeight / 2).rounded()), "")
+    }
+
+    /// Opens a text that's already there, with its letters exactly where they were.
+    private func retype(_ text: TextAnnotation) {
+        drawing.retype(text)
+        openEditor(at: CGPoint(x: text.origin.x / pixelsPerPoint, y: text.origin.y / pixelsPerPoint), text.text)
+    }
+
+    private func openEditor(at topLeft: CGPoint, _ text: String) {
+        let editor = TypingView.make(frame: CGRect(x: topLeft.x, y: topLeft.y, width: 40, height: 20))
+        editor.string = text
+        editor.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         editor.onDone = { [weak self] in self?.commitTyping() }
         self.editor = editor
         addSubview(editor)
         restyleTyping()
         window?.makeFirstResponder(editor)
+        drawing.isTyping = true
         drawing.onChange()
     }
 
     /// Follows the toolbar while typing.
     func restyleTyping() {
-        editor?.restyle(font: TextAnnotation.font(drawing.textSize / pixelsPerPoint), color: drawing.color.nsColor)
+        let ink = drawing.shownInk
+        editor?.restyle(font: TextAnnotation.font(ink.text / pixelsPerPoint), color: ink.color.nsColor)
     }
 
     /// Turns what was typed into an annotation. Does nothing when no text box is open.
@@ -74,11 +98,11 @@ final class CanvasView: NSView {
         guard let editor else { return }
         self.editor = nil // first, because removing the view calls back here
         let scale = pixelsPerPoint
-        let origin = CGPoint(x: editor.frame.minX * scale, y: editor.frame.minY * scale)
+        let origin = drawing.retyped?.origin ?? CGPoint(x: editor.frame.minX * scale, y: editor.frame.minY * scale)
         let typed = editor.string.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression)
         editor.removeFromSuperview()
-        let text = TextAnnotation(origin: origin, text: typed, color: drawing.color, size: drawing.textSize)
-        if text.isEmpty { drawing.onChange() } else { drawing.add(text) }
+        drawing.isTyping = false
+        drawing.place(TextAnnotation(origin: origin, text: typed, ink: drawing.shownInk))
         onTypingEnded()
     }
 
@@ -112,7 +136,7 @@ private final class DrawingTile: OverlayLayerView {
     func redraw(_ area: CGRect) {
         let hit = area.intersection(part)
         guard !hit.isEmpty else { return }
-        let drafts: [Annotation?] = [drawing.draft, drawing.preview, drawing.brush]
+        let drafts: [Drawable?] = [drawing.draft, drawing.preview, drawing.brush, drawing.marks]
         isHidden = !(drawing.items + drafts.compactMap { $0 }).contains { $0.bounds.intersects(part) }
         setNeedsDisplay(CGRect(x: hit.minX / scale, y: (hit.minY - part.minY) / scale, width: hit.width / scale, height: hit.height / scale).insetBy(dx: -2, dy: -2))
     }
@@ -123,9 +147,10 @@ private final class DrawingTile: OverlayLayerView {
         context.translateBy(x: 0, y: -part.minY)
         if let clip { context.clip(to: clip) }
         let dirty = CGRect(x: dirtyRect.minX * scale, y: dirtyRect.minY * scale + part.minY, width: dirtyRect.width * scale, height: dirtyRect.height * scale)
-        for item in drawing.items where item.bounds.intersects(dirty) { item.draw(in: context) }
+        for item in drawing.items where item !== drawing.retyped && item.bounds.intersects(dirty) { item.draw(in: context) }
         drawing.draft?.draw(in: context)
         drawing.brush?.draw(in: context)
+        drawing.marks?.draw(in: context)
         if let preview = drawing.preview {
             context.setAlpha(0.65)
             context.beginTransparencyLayer(auxiliaryInfo: nil) // fades it as a whole

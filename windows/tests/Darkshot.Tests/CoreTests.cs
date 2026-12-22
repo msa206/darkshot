@@ -99,6 +99,20 @@ public class SmallThingsTests
     }
 
     [TestMethod]
+    public void Screen_hotkeys_count_screens_from_the_left()
+    {
+        var first = Hotkey.Parse(new Settings().ScreenHotkey);
+        CollectionAssert.AreEqual(new[] { "Alt+D1", "Alt+D2", "Alt+D3" }, first.Numbered(3).Select(h => h.ToString()).ToArray());
+        Assert.AreEqual(9, first.Numbered(12).Count(), "there's no key for 10");
+        Assert.IsFalse(Hotkey.None.Numbered(3).Any());
+        CollectionAssert.AreEqual(new[] { "Alt + 1", "Alt + 1 or 2", "Alt + 1 to 3" }, new[] { 1, 2, 3 }.Select(first.NumberedDisplay).ToArray());
+
+        MonitorInfo At(int x, int y) => new(new(x, y, 1920, 1080), new(x, y, 1920, 1040), 1, x == 0 && y == 0);
+        MonitorInfo[] reported = [At(0, 0), At(1920, 0), At(-1920, 0), At(0, -1080)]; // the order Windows lists them in is any order
+        CollectionAssert.AreEqual(new[] { reported[2], reported[3], reported[0], reported[1] }, MonitorInfo.LeftToRight(reported).ToArray(), "the one on top comes first");
+    }
+
+    [TestMethod]
     public void Plain_letters_cannot_be_hotkeys()
     {
         Assert.IsFalse(Hotkey.Parse("A").IsAllowed);
@@ -195,7 +209,7 @@ public class PictureTests
     public void Pixels_without_an_annotation_stay_exact() => Ui.Run(() =>
     {
         var picture = Noise(400, 300);
-        var box = new BoxAnnotation(new(120, 120), Colors.Red, 4);
+        var box = new BoxAnnotation(new(120, 120), new(120, 120), new(Colors.Red, 4, 1));
         box.DragTo(new(200, 180), false);
         var area = new PxRect(50, 40, 300, 200);
         var result = Composer.Compose(picture, area, [box]);
@@ -212,7 +226,7 @@ public class PictureTests
     {
         var picture = new PixelBuffer(300, 9000);
         Array.Fill(picture.Data, 0xFFFFFFu);
-        var steps = new[] { 100, 2048, 4096, 8950 }.Select((y, i) => new StepAnnotation(new(150, y), i + 1, Colors.Blue, 20)).ToArray();
+        var steps = new[] { 100, 2048, 4096, 8950 }.Select((y, i) => new StepAnnotation(new(150, y), i + 1, new(Colors.Blue, 8, 1))).ToArray();
         var result = Composer.Compose(picture, picture.Bounds, steps);
         foreach (int y in new[] { 100, 2048, 4096, 8950 }) Assert.AreEqual(0x0000FFu, result[137, y], $"at {y}");
         Assert.AreEqual(0xFFFFFFu, result[150, 1000]);
@@ -233,7 +247,7 @@ public class PictureTests
         var found = new HashSet<uint>(one.Data);
         Assert.IsTrue(found.Count <= 18 * 3, $"{found.Count} colors, expected one per block");
 
-        var annotation = new PixelateAnnotation(text, new(5, 10), 14);
+        var annotation = new PixelateAnnotation(text, new(5, 10), new(5, 10), 14);
         annotation.DragTo(new(254, 49), false);
         var result = Composer.Compose(text, text.Bounds, [annotation]);
         for (int y = 11; y < 49; y++)

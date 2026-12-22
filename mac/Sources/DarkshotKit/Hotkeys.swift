@@ -37,6 +37,27 @@ struct Hotkey: Equatable, Codable {
         (flags.contains(.control) ? "⌃" : "") + (flags.contains(.option) ? "⌥" : "") + (flags.contains(.shift) ? "⇧" : "") + (flags.contains(.command) ? "⌘" : "") + name
     }
 
+    /// The number keys 1 to 9. Their codes aren't in order.
+    static let numberKeys = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8, kVK_ANSI_9]
+
+    /// A number key, on the top row or the keypad.
+    var isNumber: Bool {
+        (Self.numberKeys + [kVK_ANSI_0, kVK_ANSI_Keypad0, kVK_ANSI_Keypad1, kVK_ANSI_Keypad2, kVK_ANSI_Keypad3, kVK_ANSI_Keypad4,
+                            kVK_ANSI_Keypad5, kVK_ANSI_Keypad6, kVK_ANSI_Keypad7, kVK_ANSI_Keypad8, kVK_ANSI_Keypad9]).contains(Int(keyCode))
+    }
+
+    /// When this is the hotkey of the first screen, the hotkeys of all of them: the same modifiers with 1, 2, 3 and so on.
+    /// Never more than 9.
+    func numbered(_ count: Int) -> [Hotkey] {
+        (1...min(max(count, 1), 9)).map { Hotkey(keyCode: Self.numberKeys[$0 - 1], flags, "\($0)") }
+    }
+
+    /// For the screen, when `numbered`: "⌃⌥1 to 3".
+    func numberedDisplay(_ count: Int) -> String {
+        let count = min(max(count, 1), 9)
+        return numbered(1)[0].display + (count == 1 ? "" : count == 2 ? " or 2" : " to \(count)")
+    }
+
     fileprivate var carbonModifiers: UInt32 {
         var result = 0
         if flags.contains(.command) { result |= cmdKey }

@@ -12,6 +12,7 @@ enum Theme {
     static let accentHover = RGB(0x62E8B0).nsColor
     static let onAccent = RGB(0x071A11).nsColor
     static let warning = RGB(0xFFB340).nsColor
+    static let recording = RGB(0xFF4D42).nsColor
 
     /// The ink colors offered in the toolbar and in Settings.
     static let inks: [(name: String, color: RGB)] = [

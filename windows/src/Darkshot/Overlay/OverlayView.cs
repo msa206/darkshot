@@ -5,9 +5,9 @@ using System.Windows.Media;
 
 namespace Darkshot;
 
-public enum OverlayMode { Screenshot, GrabText, PickColor, Ruler }
+public enum OverlayMode { Screenshot, GrabText, PickColor, Ruler, Record }
 
-public enum OverlayAction { Cancel, Copy, Save, CopyPath, GrabText, Scroll, PickColor, Measure }
+public enum OverlayAction { Cancel, Copy, Save, CopyPath, GrabText, Scroll, Record, PickColor, Measure }
 
 /// <param name="Area">The selection, in picture coordinates.</param>
 /// <param name="Value">The color or the measurement, for the modes that produce text.</param>
@@ -69,7 +69,7 @@ public sealed class OverlayView : Canvas
         _annotations = new AnnotationCanvas(shot.Pixels, ink);
         _magnifier = new Magnifier(shot.Pixels);
         _tools = new ToolStrip(_annotations, Orientation.Vertical);
-        _actions = new ActionStrip(OverlayAction.Scroll, OverlayAction.GrabText, OverlayAction.CopyPath, OverlayAction.Save, OverlayAction.Copy, OverlayAction.Cancel);
+        _actions = new ActionStrip(OverlayAction.Scroll, OverlayAction.Record, OverlayAction.GrabText, OverlayAction.CopyPath, OverlayAction.Save, OverlayAction.Copy, OverlayAction.Cancel);
         _paletteFrame = new FloatingPanel { Child = _palette, Padding = new(8), Visibility = Visibility.Collapsed };
         foreach (var layer in (FrameworkElement[])[_annotations, _selectionLayer, _rulerLayer])
         {
@@ -102,14 +102,43 @@ public sealed class OverlayView : Canvas
 
     public event Action<OverlayResult>? Finished;
 
+    /// <summary>Goes back to a screenshot that was finished before: the same selection, with its drawings.</summary>
+    public void Restore(PxRect area, IReadOnlyList<Annotation> items)
+    {
+        Area = area;
+        _annotations.Load(items);
+        SetMode(OverlayMode.Screenshot);
+    }
+
+    /// <summary>For a screen's own hotkey: selects that whole monitor, counted from the left and starting at 1.</summary>
+    public void SelectScreen(int number)
+    {
+        if (MonitorInfo.LeftToRight(_shot.Monitors).ElementAtOrDefault(number - 1) is not { } monitor) return;
+        if (Mode != OverlayMode.Screenshot) SetMode(OverlayMode.Screenshot);
+        Select(monitor.Bounds);
+    }
+
+    private void Select(PxRect area)
+    {
+        Area = area;
+        if (WhenSelected is { } action) { Finish(action); return; }
+        _hint.Visibility = Visibility.Collapsed;
+        Refresh();
+    }
+
     public OverlayMode Mode { get; private set; }
     public PxRect? Area { get; private set; }
+
+    /// <summary>What happens as soon as something is selected, in the modes that don't wait for more.</summary>
+    private OverlayAction? WhenSelected => Mode switch { OverlayMode.GrabText => OverlayAction.GrabText, OverlayMode.Record => OverlayAction.Record, _ => null };
+
     public ScreenShot Shot => _shot;
 
     internal AnnotationCanvas Annotations => _annotations;
     internal Tips Tips => _tips;
     internal ToolStrip Tools => _tools;
     internal ActionStrip Actions => _actions;
+    internal PxRect? PointedWindow => _selectionLayer.Pointed;
     internal bool ShowsMagnifier => _magnifier.Visibility == Visibility.Visible;
 
     public void SetMode(OverlayMode mode)
@@ -122,6 +151,7 @@ public sealed class OverlayView : Canvas
         _measured = null;
         if (mode == OverlayMode.Screenshot && Area != null) _hint.Visibility = Visibility.Collapsed; else ShowHint();
         Refresh();
+        if (mode == OverlayMode.Record && Area != null) Finish(OverlayAction.Record); // the recording hotkey, with the area already selected
     }
 
     // ---- Mouse ----
@@ -178,14 +208,15 @@ public sealed class OverlayView : Canvas
         bool drawing = Area != null && _annotations.Tool != Tool.None;
         bool onEdge = _grip is not (Grip.None or Grip.Inside);
         UpdatePointer();
-        if (_annotations.PointedItem != null && (drawing || clicks == 1))
+        if (_annotations.PointedItem != null)
         {
-            _annotations.PointerDown(Center(_cursor));
-            _drag = Drag.Draw;
+            _annotations.PointerDown(Center(_cursor), clicks);
+            _drag = _annotations.IsTyping ? Drag.None : Drag.Draw;
         }
         else if (onEdge || _grip == Grip.Inside && !drawing)
         {
             if (!onEdge && clicks == 2) { Choose(OverlayAction.Copy); return; }
+            _annotations.Selected = null;
             (_drag, _areaAtPress) = (Drag.Adjust, Area!.Value);
         }
         else if (drawing)
@@ -231,12 +262,13 @@ public sealed class OverlayView : Canvas
             case Drag.Draw:
                 _annotations.PointerUp(Center(_cursor), keys.HasFlag(ModifierKeys.Shift));
                 break;
-            case Drag.Select when !Dragged:
-                Area = null;
-                ShowHint();
+            case Drag.Select when !Dragged: // a click takes the window under it, or clears the selection
+                Area = Area == null ? WindowHere : null;
+                if (Area == null) { ShowHint(); break; }
+                if (WhenSelected is { } action) { Finish(action); return; }
                 break;
-            case Drag.Select when Mode == OverlayMode.GrabText:
-                Finish(OverlayAction.GrabText);
+            case Drag.Select when WhenSelected is { } next:
+                Finish(next);
                 return;
             case Drag.Measure when Dragged:
                 _measured = PxRect.Spanning(_anchor, _cursor);
@@ -251,21 +283,22 @@ public sealed class OverlayView : Canvas
     internal void Wheel(int direction)
     {
         if (Mode == OverlayMode.Ruler) { _tolerance = Math.Clamp(_tolerance + direction * 4, 0, 120); Refresh(); }
-        else if (Area != null && _annotations.Tool != Tool.Pixelate) _annotations.Size += direction; // its blocks have one size
+        else if (Area != null && _annotations.HasSize) _annotations.Size += direction;
     }
 
-    /// <summary>Right click: erase a numbered step or a stamp. Anywhere else it's a step back.</summary>
+    /// <summary>Right click: erase the drawing under the mouse. Anywhere else it's a step back.</summary>
     internal void RightClick(Point p)
     {
         if (_drag == Drag.None && !_overToolbar) { _cursor = ToPixel(p); Refresh(); }
         if (_annotations.EraseItem()) Refresh(); else StepBack();
     }
 
-    /// <summary>Put the tool away, then the selection, then close.</summary>
+    /// <summary>Put the tool away, let go of the selected drawing, then clear the selection, then close.</summary>
     internal void StepBack()
     {
         if (_annotations.IsTyping) _annotations.CommitText();
         else if (_annotations.Tool != Tool.None) _annotations.Tool = Tool.None;
+        else if (_annotations.Selected != null) _annotations.Selected = null;
         else if (_measured != null) { _measured = null; Refresh(); }
         else if (Area != null && Mode == OverlayMode.Screenshot) { Area = null; ShowHint(); Refresh(); }
         else Finish(OverlayAction.Cancel);
@@ -286,6 +319,7 @@ public sealed class OverlayView : Canvas
         {
             if (_paletteFrame.Visibility == Visibility.Visible) TogglePalette(false);
             else if (_drag == Drag.Draw) { _annotations.CancelDraft(); _drag = Drag.None; Refresh(); }
+            else if (_annotations.Selected != null) _annotations.Selected = null;
             else Finish(OverlayAction.Cancel);
             return true;
         }
@@ -304,24 +338,26 @@ public sealed class OverlayView : Canvas
         if (key == Key.A && mods == ctrl)
         {
             var monitor = MonitorAt(Center(_cursor)).Bounds;
-            Area = Area == monitor ? _shot.Pixels.Bounds : monitor; // press again for all monitors
-            if (Mode == OverlayMode.GrabText) { Finish(OverlayAction.GrabText); return true; }
-            _hint.Visibility = Visibility.Collapsed;
-            Refresh();
+            Select(Area == monitor ? _shot.Pixels.Bounds : monitor); // press again for all monitors
             return true;
         }
         if (Area == null) return false;
 
         if (key == Key.S && mods == none) { Choose(OverlayAction.Scroll); return true; }
+        if (key == Key.F && mods == none) { Choose(OverlayAction.Record); return true; }
         if (Shortcuts.ActionFor(key, mods) is { } action) { Choose(action); return true; }
         return Shortcuts.Edit(key, mods, _tools, _annotations, isRepeat);
     }
 
-    /// <summary>Arrows move the selection, with Shift they resize it, and with Ctrl they go 10 pixels at a time.</summary>
+    /// <summary>
+    /// Arrows move the selected drawing or else the selection, with Shift they resize the selection, and with Ctrl they
+    /// go 10 pixels at a time.
+    /// </summary>
     private void Nudge(Key key, ModifierKeys mods)
     {
         int step = mods.HasFlag(ModifierKeys.Control) ? 10 : 1;
         int dx = key == Key.Left ? -step : key == Key.Right ? step : 0, dy = key == Key.Up ? -step : key == Key.Down ? step : 0;
+        if (_drag == Drag.None && Mode == OverlayMode.Screenshot && !mods.HasFlag(ModifierKeys.Shift) && _annotations.Nudge(dx, dy)) return;
         if (Area is { } area && _drag == Drag.None && Mode == OverlayMode.Screenshot)
         {
             var grip = !mods.HasFlag(ModifierKeys.Shift) ? Grip.Inside : dx != 0 ? Grip.Right : Grip.Bottom;
@@ -352,10 +388,10 @@ public sealed class OverlayView : Canvas
     private void Refresh()
     {
         var here = MonitorAt(Center(_cursor));
-        bool shooting = Mode is OverlayMode.Screenshot or OverlayMode.GrabText;
+        bool shooting = Mode is OverlayMode.Screenshot or OverlayMode.GrabText or OverlayMode.Record;
         bool ready = Mode == OverlayMode.Screenshot && Area != null && _drag != Drag.Select;
 
-        _selectionLayer.Show(Area, Area is { } a ? MonitorOf(a).Scale : here.Scale, ready);
+        _selectionLayer.Show(Area, Area is { } a ? MonitorOf(a).Scale : here.Scale, ready, _overToolbar ? null : WindowHere);
         _annotations.Clip = Area is { } clip ? new RectangleGeometry(clip.ToRect()) : Geometry.Empty;
         _selectionLayer.Visibility = _annotations.Visibility = shooting ? Visibility.Visible : Visibility.Collapsed;
 
@@ -443,8 +479,9 @@ public sealed class OverlayView : Canvas
     {
         (string Keys, string Text)[] hints = Mode switch
         {
-            OverlayMode.Screenshot => [("Drag", "select"), ("Ctrl A", "whole screen"), ("C", "pick a color"), ("M", "measure"), ("Esc", "close")],
-            OverlayMode.GrabText => [("Drag", "over the text to copy it"), ("Esc", "close")],
+            OverlayMode.Screenshot => [("Drag", "select"), ("Click", "take a window"), ("Ctrl A", "whole screen"), ("C", "pick a color"), ("M", "measure"), ("Esc", "close")],
+            OverlayMode.GrabText => [("Drag", "over the text to copy it"), ("Click", "all the text in a window"), ("Esc", "close")],
+            OverlayMode.Record => [("Drag", "over what to record"), ("Click", "record a window"), ("Ctrl A", "whole screen"), ("Esc", "close")],
             OverlayMode.PickColor when _beforeColor != null => [("Click", "copy the color"), ("C", "go back"), ("Esc", "close")],
             OverlayMode.PickColor => [("Click", "copy the color"), ("Esc", "close")],
             _ => [("Click", "copy the size"), ("Drag", "measure a box"), ("Scroll", "edge sensitivity"), ("Esc", "close")],
@@ -473,25 +510,33 @@ public sealed class OverlayView : Canvas
 
     private void UpdateCursor()
     {
-        if (_annotations.PointedItem != null) { Cursor = Cursors.Hand; return; }
+        if (_annotations.PointedCursor is { } pointed) { Cursor = pointed; return; }
         if (_annotations.ReplacesCursor) { Cursor = Cursors.None; return; }
-        if (Mode != OverlayMode.Screenshot || Area is not { } area || _drag is Drag.Select or Drag.Draw) { Cursor = Cursors.Cross; return; }
+        if (Mode != OverlayMode.Screenshot || Area is not { } area || _drag is Drag.Select or Drag.Draw) { Cursor = Crosshair.At(ScaleAt(Center(_cursor))); return; }
         var grip = _drag == Drag.Adjust ? _grip : Selection.HitTest(area, Center(_cursor), 7 * ScaleAt(Center(_cursor)));
         Cursor = grip switch
         {
-            Grip.Left or Grip.Right => Cursors.SizeWE,
-            Grip.Top or Grip.Bottom => Cursors.SizeNS,
-            Grip.Left | Grip.Top or Grip.Right | Grip.Bottom => Cursors.SizeNWSE,
-            Grip.Right | Grip.Top or Grip.Left | Grip.Bottom => Cursors.SizeNESW,
-            Grip.Inside when _annotations.Tool == Tool.None => Cursors.SizeAll,
             Grip.Inside when _annotations.Tool == Tool.Text => Cursors.IBeam,
-            _ => Cursors.Cross,
+            Grip.Inside when _annotations.Tool != Tool.None => Crosshair.At(ScaleAt(Center(_cursor))),
+            Grip.None => Crosshair.At(ScaleAt(Center(_cursor))),
+            _ => Selection.CursorFor(grip),
         };
     }
 
     // ---- Helpers ----
 
     private bool Dragged => Math.Max(Math.Abs(_cursor.X - _anchor.X), Math.Abs(_cursor.Y - _anchor.Y)) >= 4;
+
+    /// <summary>The window that a click would take.</summary>
+    private PxRect? WindowHere
+    {
+        get
+        {
+            if (Area != null || Mode is not (OverlayMode.Screenshot or OverlayMode.GrabText or OverlayMode.Record)) return null;
+            foreach (var window in _shot.Windows) if (window.Contains(_cursor)) return window;
+            return null;
+        }
+    }
 
     private PxRect MeasureHere() => EdgeFinder.Measure(_shot.Pixels, _cursor, MonitorAt(Center(_cursor)).Bounds, _tolerance);
 

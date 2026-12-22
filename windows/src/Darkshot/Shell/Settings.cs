@@ -15,9 +15,16 @@ public sealed class Settings
     /// <summary>A second key for the same thing. Starts as the one Lightshot was set to, so old habits keep working.</summary>
     public string ScreenshotHotkey2 { get; set; } = "Win+Shift+Z";
 
+    public string ReopenHotkey { get; set; } = "Ctrl+Alt+PrintScreen";
     public string GrabTextHotkey { get; set; } = "Ctrl+PrintScreen";
     public string PickColorHotkey { get; set; } = "Shift+PrintScreen";
     public string RulerHotkey { get; set; } = "Ctrl+Shift+PrintScreen";
+
+    /// <summary>Starts recording a GIF, and stops it.</summary>
+    public string RecordHotkey { get; set; } = "Win+Shift+G";
+
+    /// <summary>Opens a screenshot with the screen on the left already selected. The next screen is the same keys with 2, and so on.</summary>
+    public string ScreenHotkey { get; set; } = "Alt+D1";
 
     public string SaveFolder { get; set; } = DefaultFolder;
 

@@ -42,6 +42,65 @@ public sealed class PixelBuffer
         return result;
     }
 
+    /// <summary>A smaller copy. Every new pixel is the average of the ones it covers.</summary>
+    public PixelBuffer Shrink(int width, int height)
+    {
+        if (width > Width || height > Height) throw new ArgumentException("That's bigger, not smaller.");
+        var result = new PixelBuffer(width, height);
+        var (acrossStart, acrossWeights) = Shares(Width, width);
+        var (downStart, downWeights) = Shares(Height, height);
+        int perColumn = acrossWeights.Length / width, perRow = downWeights.Length / height;
+        Parallel.For(0, height, () => new float[width * 3], (y, _, sums) =>
+        {
+            Array.Clear(sums);
+            for (int j = 0; j < perRow; j++)
+            {
+                float down = downWeights[y * perRow + j];
+                if (down == 0) continue;
+                var row = Row(downStart[y] + j);
+                for (int x = 0; x < width; x++)
+                {
+                    float red = 0, green = 0, blue = 0;
+                    int from = acrossStart[x], weightsAt = x * perColumn;
+                    for (int i = 0; i < perColumn; i++)
+                    {
+                        float weight = acrossWeights[weightsAt + i];
+                        if (weight == 0) continue;
+                        uint p = row[from + i];
+                        red += weight * (p >> 16 & 0xFF);
+                        green += weight * (p >> 8 & 0xFF);
+                        blue += weight * (p & 0xFF);
+                    }
+                    sums[x * 3] += red * down;
+                    sums[x * 3 + 1] += green * down;
+                    sums[x * 3 + 2] += blue * down;
+                }
+            }
+            var target = result.Row(y);
+            for (int x = 0; x < width; x++)
+                target[x] = (uint)(sums[x * 3] + 0.5f) << 16 | (uint)(sums[x * 3 + 1] + 0.5f) << 8 | (uint)(sums[x * 3 + 2] + 0.5f);
+            return sums;
+        }, _ => { });
+        return result;
+
+        // For every new pixel: the first old one it covers, and how much of it comes from that one and the next few.
+        static (int[] Start, float[] Weights) Shares(int from, int to)
+        {
+            double size = (double)from / to;
+            int most = (int)Math.Ceiling(size) + 1;
+            var start = new int[to];
+            var weights = new float[to * most];
+            for (int i = 0; i < to; i++)
+            {
+                double left = i * size, right = left + size;
+                start[i] = (int)left;
+                for (int k = 0; k < most; k++)
+                    weights[i * most + k] = start[i] + k >= from ? 0 : (float)(Math.Max(0, Math.Min(right, start[i] + k + 1) - Math.Max(left, start[i] + k)) / size);
+            }
+            return (start, weights);
+        }
+    }
+
     public unsafe BitmapSource ToBitmap(PxRect? part = null)
     {
         var area = part?.Intersect(Bounds) ?? Bounds;

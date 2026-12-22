@@ -13,7 +13,8 @@ class OverlayLayerView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-/// Darkens everything outside the selection and draws its frame and handles. Made of shapes, so the graphics card does the work.
+/// Darkens everything outside the selection and draws its frame and handles. Before there's a selection, it lights up the
+/// window that a click would take. Made of shapes, so the graphics card does the work.
 final class SelectionView: OverlayLayerView {
     private let dim = CAShapeLayer(), frameLine = CAShapeLayer(), shade = CAShapeLayer(), handles = CAShapeLayer()
     private let sizeLabel = LabelView()
@@ -34,20 +35,28 @@ final class SelectionView: OverlayLayerView {
         addSubview(sizeLabel)
     }
 
-    /// - Parameter area: the selection in points, or nil when there's none yet.
-    func show(_ area: CGRect?, size: String, handles showHandles: Bool) {
+    /// - Parameters:
+    ///   - area: the selection in points, or nil when there's none yet.
+    ///   - pointed: the window that a click would take.
+    func show(_ area: CGRect?, size: String, handles showHandles: Bool, pointed: CGRect? = nil) {
         CATransaction.begin()
         CATransaction.setDisableActions(true) // no sliding and fading, it has to stick to the mouse
         defer { CATransaction.commit() }
         dim.fillColor = CGColor(gray: 0, alpha: area == nil ? 0.28 : 0.47)
         let outside = CGMutablePath()
         outside.addRect(bounds)
-        if let area { outside.addRect(area) }
+        if let lit = area ?? pointed { outside.addRect(lit) }
         dim.path = outside
-        for layer in [shade, frameLine] { layer.isHidden = area == nil }
+        shade.isHidden = area == nil
+        frameLine.isHidden = area == nil && pointed == nil
+        frameLine.lineWidth = area == nil ? 2 : 1
         handles.isHidden = !showHandles
         sizeLabel.isHidden = area == nil
-        guard let a = area else { return }
+        guard let a = area else {
+            // Inside the window, because many fill the whole screen.
+            frameLine.path = pointed.map { CGPath(rect: $0.insetBy(dx: 1, dy: 1), transform: nil) }
+            return
+        }
 
         // The frame sits just outside, so every selected pixel stays visible.
         frameLine.path = CGPath(rect: a.insetBy(dx: -0.5, dy: -0.5), transform: nil)

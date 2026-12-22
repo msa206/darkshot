@@ -3,16 +3,16 @@ import AppKit
 /// Files and the clipboard.
 enum Output {
     /// Saves with the date and time as the name. Never overwrites.
-    static func save(_ png: Data, to folder: URL, at date: Date) throws -> URL {
+    static func save(_ data: Data, to folder: URL, at date: Date, extension kind: String = "png") throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy-MM-dd_HH-mm-ss" // no spaces, so the path pastes cleanly into Terminal
         let name = format.string(from: date)
         for i in 1... {
-            let file = folder.appendingPathComponent(i == 1 ? "\(name).png" : "\(name)_\(i).png")
+            let file = folder.appendingPathComponent(i == 1 ? "\(name).\(kind)" : "\(name)_\(i).\(kind)")
             do {
-                try png.write(to: file, options: .withoutOverwriting)
+                try data.write(to: file, options: .withoutOverwriting)
                 return file
             } catch CocoaError.fileWriteFileExists where i < 1000 {}
         }
@@ -45,6 +45,13 @@ enum Output {
     static func copy(text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
+    }
+
+    /// The file itself, which pastes into chats, emails and Finder.
+    @MainActor
+    static func copy(file: URL) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([file as NSURL])
     }
 
     /// The path as you'd paste it into Terminal: quoted only when it has spaces.

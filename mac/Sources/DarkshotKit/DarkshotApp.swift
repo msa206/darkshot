@@ -19,8 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var capturer = Capturer(settings)
     private var statusItem: NSStatusItem?
     private var hotkeyIDs: [UInt32?] = []
-    private var isRecording = false
-    private var watching: AnyCancellable?
+    /// Settings is waiting for new keys, so the hotkeys let go of them.
+    private var isTakingKeys = false
+    private var watching: AnyCancellable?, watchingScreens: AnyCancellable?
     private var settingsWindow: NSWindow?, permissionWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -30,12 +31,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.button?.toolTip = "Darkshot"
         item.menu = NSMenu()
         item.menu?.delegate = self
+        item.menu?.autoenablesItems = false // the menu says itself what's possible
         statusItem = item
 
         capturer.onMissingPermission = { [weak self] in self?.askForPermission() }
         applyHotkeys()
         // After the change, not during it: that's when this fires.
         watching = settings.objectWillChange.receive(on: RunLoop.main).sink { [weak self] in self?.applyHotkeys() }
+        // A new screen gets its own hotkey.
+        watchingScreens = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .receive(on: RunLoop.main).sink { [weak self] _ in self?.applyHotkeys() }
 
         let isFirstRun = settings.isFirstRun
         if isFirstRun {
@@ -58,31 +63,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func applyHotkeys() {
         hotkeyIDs.forEach(HotkeyCenter.shared.unregister)
         hotkeyIDs = []
-        guard !isRecording else { return }
-        let hotkeys: [(Hotkey?, OverlayMode)] = [
-            (settings.screenshotKey, .screenshot), (settings.screenshotKey2, .screenshot),
-            (settings.grabTextKey, .grabText), (settings.pickColorKey, .pickColor), (settings.rulerKey, .ruler),
-        ]
-        hotkeyIDs = hotkeys.map { hotkey, mode in
-            hotkey.flatMap { HotkeyCenter.shared.register($0) { [weak self] in self?.capturer.start(mode) } }
+        guard !isTakingKeys else { return }
+        func add(_ hotkey: Hotkey?, _ run: @escaping (Capturer) -> Void) {
+            guard let hotkey else { return }
+            hotkeyIDs.append(HotkeyCenter.shared.register(hotkey) { [weak self] in if let self { run(capturer) } })
         }
+        add(settings.screenshotKey) { $0.start(.screenshot) }
+        add(settings.screenshotKey2) { $0.start(.screenshot) }
+        add(settings.reopenKey) { $0.reopen() }
+        add(settings.grabTextKey) { $0.start(.grabText) }
+        add(settings.pickColorKey) { $0.start(.pickColor) }
+        add(settings.rulerKey) { $0.start(.ruler) }
+        add(settings.recordKey) { $0.start(.record) }
+        for (i, hotkey) in (settings.screenKey?.numbered(NSScreen.screens.count) ?? []).enumerated() { add(hotkey) { $0.start(.screenshot, onScreen: i + 1) } }
     }
 
     // MARK: The menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        func add(_ title: String, _ symbol: String, _ hotkey: Hotkey? = nil, _ action: Selector) {
+        func add(_ title: String, _ symbol: String, _ hotkey: Hotkey? = nil, _ action: Selector, isEnabled: Bool = true) {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: hotkey.flatMap { $0.name.count == 1 ? $0.name.lowercased() : nil } ?? "")
             item.keyEquivalentModifierMask = hotkey?.flags ?? []
             item.target = self
+            item.isEnabled = isEnabled
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             menu.addItem(item)
         }
         add("Take a Screenshot", "camera.viewfinder", settings.screenshotKey, #selector(takeScreenshot))
+        add("Open the Last Screenshot Again", "arrow.uturn.backward", settings.reopenKey, #selector(reopen), isEnabled: capturer.canReopen)
         add("Copy Text from the Screen", "text.viewfinder", settings.grabTextKey, #selector(grabText))
         add("Pick a Color", "eyedropper", settings.pickColorKey, #selector(pickColor))
         add("Ruler", "ruler", settings.rulerKey, #selector(measure))
+        if capturer.isRecording { add("Stop Recording", "stop.circle", settings.recordKey, #selector(stopRecording)) }
+        else { add("Record a GIF", "video", settings.recordKey, #selector(record)) }
         menu.addItem(.separator())
         add("Open Screenshots Folder", "folder", nil, #selector(openFolder))
         add("Settings…", "gearshape", nil, #selector(openSettings))
@@ -96,9 +110,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func takeScreenshot() { startAfterMenu(.screenshot) }
+    @objc private func reopen() { capturer.reopen() }
     @objc private func grabText() { startAfterMenu(.grabText) }
     @objc private func pickColor() { startAfterMenu(.pickColor) }
     @objc private func measure() { startAfterMenu(.ruler) }
+    @objc private func record() { startAfterMenu(.record) }
+    @objc private func stopRecording() { capturer.stopRecording() }
     @objc private func openFolder() { SettingsView.open(settings.folder) }
     @objc private func quit() { NSApp.terminate(nil) }
 
@@ -106,8 +123,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() {
         if settingsWindow == nil {
-            let view = SettingsView(settings: settings) { [weak self] recording in
-                self?.isRecording = recording
+            let view = SettingsView(settings: settings) { [weak self] taking in
+                self?.isTakingKeys = taking
                 self?.applyHotkeys()
             }
             settingsWindow = Self.window("Darkshot Settings", view)

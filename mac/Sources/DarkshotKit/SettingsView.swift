@@ -9,9 +9,22 @@ struct SettingsView: View {
         Form {
             Section {
                 row("Take a screenshot", $settings.screenshotKey, $settings.screenshotKey2)
+                row("Open the last screenshot again", $settings.reopenKey)
                 row("Copy text from the screen", $settings.grabTextKey)
                 row("Pick a color", $settings.pickColorKey)
                 row("Ruler", $settings.rulerKey)
+                LabeledContent {
+                    HotkeyField(hotkey: $settings.recordKey, onRecording: onRecording, onTaken: release)
+                } label: {
+                    Text("Record a GIF")
+                    Text("The same keys stop it.")
+                }
+                LabeledContent {
+                    HotkeyField(hotkey: $settings.screenKey, numbers: NSScreen.screens.count, onRecording: onRecording, onTaken: release)
+                } label: {
+                    Text("Take a screenshot of one screen")
+                    Text("Opens with that screen selected. 1 is the one on the left.")
+                }
             } header: {
                 Text("Hotkeys")
             } footer: {
@@ -28,7 +41,7 @@ struct SettingsView: View {
                 }
                 Toggle(isOn: $settings.saveEverything) {
                     Text("Save every screenshot")
-                    Text("Copying also puts a file in the folder. When this is off, only Save does.")
+                    Text("Copying also puts a file in the folder. When this is off, only Save does. GIFs are always saved.")
                 }
             }
 
@@ -69,8 +82,11 @@ struct SettingsView: View {
     }
 
     /// The same keys can't do two things, so the old owner gives them up.
-    private func release(_ hotkey: Hotkey) {
-        for path in [\Settings.screenshotKey, \.screenshotKey2, \.grabTextKey, \.pickColorKey, \.rulerKey] where settings[keyPath: path] == hotkey { settings[keyPath: path] = nil }
+    private func release(_ taken: [Hotkey]) {
+        for path in [\Settings.screenshotKey, \.screenshotKey2, \.reopenKey, \.grabTextKey, \.pickColorKey, \.rulerKey, \.recordKey] where settings[keyPath: path].map({ taken.contains($0) }) == true {
+            settings[keyPath: path] = nil
+        }
+        if settings.screenKey?.numbered(NSScreen.screens.count).contains(where: { taken.contains($0) }) == true { settings.screenKey = nil }
     }
 
     private var otherColor: Binding<Color> {
@@ -100,15 +116,18 @@ struct SettingsView: View {
 /// Shows a hotkey. Click it and press the new keys to change it, or Delete to clear it.
 private struct HotkeyField: View {
     @Binding var hotkey: Hotkey?
+    /// Above 0 for the screens: it takes a number key, and stands for that many hotkeys, the same keys with 1, 2, 3 and so on.
+    var numbers = 0
     let onRecording: (Bool) -> Void
-    let onTaken: (Hotkey) -> Void
+    /// Every hotkey it stands for now.
+    let onTaken: ([Hotkey]) -> Void
 
     @State private var monitor: Any?
     @State private var prompt: String?
 
     var body: some View {
         Button { monitor == nil ? start() : stop() } label: {
-            Text(prompt ?? hotkey?.display ?? "None")
+            Text(prompt ?? hotkey.map { numbers > 0 ? $0.numberedDisplay(numbers) : $0.display } ?? "None")
                 .foregroundStyle(monitor != nil ? Color.accentColor : hotkey == nil ? .secondary : .primary)
                 .frame(minWidth: 84)
         }
@@ -123,7 +142,13 @@ private struct HotkeyField: View {
             let pressed = Hotkey(event), isPlain = pressed.flags.isEmpty
             if isPlain && event.keyCode == 53 { stop() }
             else if isPlain && (event.keyCode == 51 || event.keyCode == 117) { hotkey = nil; stop() }
-            else if pressed.isAllowed { onTaken(pressed); hotkey = pressed; stop() }
+            else if numbers > 0 && !pressed.isNumber { prompt = "Press a number too" }
+            else if pressed.isAllowed {
+                let first = numbers > 0 ? pressed.numbered(1)[0] : pressed // any number will do: it's kept as the one for the first screen
+                onTaken(numbers > 0 ? first.numbered(numbers) : [first])
+                hotkey = first
+                stop()
+            }
             else { prompt = "Add ⌃ or ⌘" }
             return nil
         }

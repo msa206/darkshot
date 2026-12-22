@@ -35,6 +35,25 @@ internal static class Native
     public static extern bool BitBlt(IntPtr dest, int x, int y, int w, int h, IntPtr src, int sx, int sy, int rop);
     [DllImport("gdi32.dll")] public static extern bool GdiFlush();
 
+    // ---- Mouse pointer in a recording ----
+
+    public const int CURSOR_SHOWING = 1;
+    public const uint DI_NORMAL = 3;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CURSORINFO { public int cbSize, flags; public IntPtr hCursor; public POINT ptScreenPos; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct ICONINFO { public int fIcon, xHotspot, yHotspot; public IntPtr hbmMask, hbmColor; }
+
+    [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO info);
+    [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr icon, out ICONINFO info);
+    [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr dc, int x, int y, IntPtr icon, int w, int h, uint step, IntPtr brush, uint flags);
+
+    /// <summary>Makes short waits exact while it's on. Without it, Windows rounds them up to 16 milliseconds.</summary>
+    [DllImport("winmm.dll")] public static extern uint timeBeginPeriod(uint milliseconds);
+    [DllImport("winmm.dll")] public static extern uint timeEndPeriod(uint milliseconds);
+
     // ---- Monitors ----
 
     [StructLayout(LayoutKind.Sequential)]
@@ -53,16 +72,18 @@ internal static class Native
 
     // ---- Windows ----
 
-    public const int WM_HOTKEY = 0x0312, WM_DPICHANGED = 0x02E0, WM_APP = 0x8000;
+    public const int WM_HOTKEY = 0x0312, WM_DPICHANGED = 0x02E0, WM_DISPLAYCHANGE = 0x007E, WM_APP = 0x8000;
     public const int WM_LBUTTONUP = 0x0202, WM_CONTEXTMENU = 0x007B, WM_KEYDOWN = 0x0100, WM_SYSKEYDOWN = 0x0104;
     public const int GWL_EXSTYLE = -20;
     public const int WS_POPUP = unchecked((int)0x80000000), WS_VISIBLE = 0x10000000;
     public const int WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_NOACTIVATE = 0x08000000;
     public const uint SWP_NOSIZE = 0x1, SWP_NOACTIVATE = 0x10;
-    public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3, DWMWA_CLOAK = 13, DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3, DWMWA_EXTENDED_FRAME_BOUNDS = 9, DWMWA_CLOAK = 13, DWMWA_CLOAKED = 14, DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     public const uint WDA_EXCLUDEFROMCAPTURE = 0x11;
     public const uint GA_ROOT = 2;
     public static readonly IntPtr HWND_TOPMOST = new(-1);
+
+    public delegate bool WindowProc(IntPtr hwnd, IntPtr data);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
@@ -70,6 +91,12 @@ internal static class Native
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hwnd, int index, int value);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(WindowProc proc, IntPtr data);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, [Out] char[] name, int size);
+    [DllImport("user32.dll")] public static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out int value, int size);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out RECT value, int size);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
     [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
@@ -104,7 +131,7 @@ internal static class Native
 
     // ---- Clipboard ----
 
-    public const uint CF_DIB = 8, CF_UNICODETEXT = 13, GMEM_MOVEABLE = 2;
+    public const uint CF_DIB = 8, CF_UNICODETEXT = 13, CF_HDROP = 15, GMEM_MOVEABLE = 2;
 
     [DllImport("user32.dll", SetLastError = true)] public static extern bool OpenClipboard(IntPtr owner);
     [DllImport("user32.dll")] public static extern bool CloseClipboard();

@@ -11,10 +11,10 @@ final class OverlayTests: XCTestCase {
         private let window: OverlayWindow
 
         @MainActor
-        init(_ mode: OverlayMode = .screenshot, scale: CGFloat = 1) {
+        init(_ mode: OverlayMode = .screenshot, scale: CGFloat = 1, windows: [PxRect] = []) {
             let picture = PixelBuffer(width: 1280, height: 800, fill: 0xFFFFFF)
             for y in 640..<676 { for x in 820..<960 { picture.row(y)[x] = 0x2F6FEB } } // a blue button, 140 x 36
-            view = OverlayView(picture: picture, scale: scale, mode: mode, ink: Theme.inks[0].color)
+            view = OverlayView(picture: picture, scale: scale, mode: mode, ink: Theme.inks[0].color, windows: windows)
             window = OverlayWindow(view, on: NSScreen.screens[0]) // never ordered in
             view.frame = CGRect(x: 0, y: 0, width: 1280 / scale, height: 800 / scale)
             view.onFinish = { [weak self] in self?.results.append($0) }
@@ -65,7 +65,7 @@ final class OverlayTests: XCTestCase {
     func testEveryOutputKeyReportsTheSelection() {
         let keys: [(Character?, UInt16, NSEvent.ModifierFlags, OverlayAction)] = [
             ("c", 8, .command, .copy), ("\r", 36, [], .copy), ("s", 1, .command, .save), ("c", 8, [.command, .shift], .copyPath),
-            ("g", 5, [], .grabText), ("s", 1, [], .scroll), (nil, 53, [], .cancel),
+            ("g", 5, [], .grabText), ("s", 1, [], .scroll), ("f", 3, [], .record), (nil, 53, [], .cancel),
         ]
         for (character, code, mods, action) in keys {
             let s = Session()
@@ -281,7 +281,7 @@ final class OverlayTests: XCTestCase {
         ]
         XCTAssertEqual(spots.map(\.stamp), Stamp.allCases)
         for (stamp, y, color) in spots {
-            let item = StampAnnotation(center: CGPoint(x: 100, y: 100), stamp: stamp, radius: 40)
+            let item = StampAnnotation(center: CGPoint(x: 100, y: 100), stamp: stamp, ink: Ink(color: RGB(0), size: 4, scale: 40 / 17)) // 40 around the middle
             let picture = PixelBuffer(width: 200, height: 200, fill: 0xFFFFFF)
             picture.draw { item.draw(in: $0) }
             XCTAssertEqual(picture[100, y], color, "\(stamp)")
@@ -480,5 +480,311 @@ final class OverlayTests: XCTestCase {
         XCTAssertNil(s.view.area)
         s.view.stepBack()
         XCTAssertEqual(s.results.map(\.action), [.cancel])
+    }
+
+    // MARK: Changing what's drawn
+
+    /// One of everything, with no tool on: an arrow, a box, a marker line, blocks, a step, a stamp and a text.
+    private func drawn() -> (Session, Drawing) {
+        let s = Session()
+        s.view.setHasMouse(true, at: CGPoint(x: 100, y: 100))
+        s.drag(100, 70, 979, 689)
+        s.key("a").drag(200, 200, 400, 300).key("r").drag(500, 200, 700, 300).key("h").drag(200, 400, 400, 400)
+        s.key("b").drag(500, 400, 700, 460).key("n").click(800, 200).key("i").click(800, 300)
+        s.key("t").click(200, 550)
+        s.view.canvas.type("Fix this")
+        s.click(900, 600).key("v")
+        XCTAssertNil(s.view.drawing.tool)
+        XCTAssertEqual(s.view.drawing.items.count, 7)
+        return (s, s.view.drawing)
+    }
+
+    private func close(_ a: CGPoint, _ b: CGPoint) -> Bool { a.distance(to: b) < 0.001 }
+
+    func testEverythingDrawnCanBeMovedNudgedAndErased() {
+        let (s, drawing) = drawn(), area = s.view.area
+        let spots: [(CGFloat, CGFloat)] = [(300, 250), (600, 200), (300, 405), (600, 430), (800, 200), (800, 300), (220, 550)]
+        for (i, (x, y)) in spots.enumerated() {
+            let before = drawing.items[i], what = "\(type(of: before))", corner = before.outline.origin
+            s.view.move(to: CGPoint(x: x, y: y), straight: false)
+            XCTAssertTrue(drawing.pointedItem === before, what)
+            XCTAssertEqual(s.view.canvas.pointedCursor, .pointingHand, what)
+            s.drag(x, y, x + 30, y + 20)
+            let moved = drawing.items[i]
+            XCTAssertTrue(drawing.selected === moved, what)
+            XCTAssertEqual(s.view.area, area, what)
+            XCTAssertTrue(close(moved.outline.origin, CGPoint(x: corner.x + 30, y: corner.y + 20)), what)
+            XCTAssertEqual(moved.outline.width, before.outline.width, accuracy: 0.001, what)
+
+            s.view.pressKey(code: 124)
+            s.view.pressKey(code: 124)
+            s.view.pressKey(code: 125, .command)
+            XCTAssertTrue(close(drawing.items[i].outline.origin, CGPoint(x: corner.x + 32, y: corner.y + 30)), "\(what) with the arrow keys")
+            XCTAssertEqual(s.view.area, area)
+            s.key("z", .command)
+            XCTAssertTrue(drawing.items[i] === moved && drawing.selected === moved, "\(what): a few nudges are one undo")
+            s.key("z", .command)
+            XCTAssertTrue(drawing.items[i] === before && drawing.selected === before, what)
+
+            s.view.rightClick(at: CGPoint(x: x, y: y))
+            XCTAssertEqual(drawing.items.count, 6, what)
+            XCTAssertNil(drawing.selected, what)
+            s.key("z", .command).click(x, y)
+            s.view.move(to: CGPoint(x: 900, y: 640), straight: false)
+            s.view.pressKey(code: 51)
+            XCTAssertEqual(drawing.items.count, 6, "\(what): Delete erases the selected one, wherever the mouse is")
+            s.key("z", .command)
+            XCTAssertTrue(drawing.items[i] === before, what)
+        }
+
+        s.click(600, 250) // inside the box, but not on its line
+        XCTAssertNil(drawing.selected)
+        s.drag(600, 250, 610, 250)
+        XCTAssertEqual(s.view.area?.x, 110, "next to a drawing, dragging still moves the selection")
+        s.view.pressKey(code: 123, .command)
+        XCTAssertEqual(s.view.area, area)
+
+        s.click(300, 250)
+        s.view.pressKey(code: 53)
+        XCTAssertNil(drawing.selected)
+        XCTAssertTrue(s.results.isEmpty, "Esc lets go of it first")
+        s.click(300, 250).key("a")
+        XCTAssertNil(drawing.selected)
+        s.drag(300, 250, 350, 350)
+        XCTAssertEqual(drawing.items.count, 8, "with a tool on, drawing always wins")
+    }
+
+    func testEndsCornersAndSidesCanBeDragged() throws {
+        let (s, drawing) = drawn()
+        var arrow: ArrowAnnotation { drawing.items[0] as! ArrowAnnotation }
+        func at(_ x: CGFloat, _ y: CGFloat) -> NSCursor? {
+            s.view.move(to: CGPoint(x: x, y: y), straight: false)
+            return s.view.canvas.pointedCursor
+        }
+        XCTAssertEqual(at(400, 300), .pointingHand, "it isn't selected yet")
+        s.click(300, 250)
+        XCTAssertEqual(at(402, 301), .openHand)
+        s.drag(400, 300, 420, 360)
+        XCTAssertEqual(arrow.start, CGPoint(x: 200.5, y: 200.5))
+        XCTAssertEqual(arrow.end, CGPoint(x: 420.5, y: 360.5))
+        s.drag(200, 200, 210, 358, shift: true)
+        XCTAssertEqual(arrow.start.y, 360.5, accuracy: 0.001, "Shift makes it level")
+        XCTAssertEqual(arrow.end, CGPoint(x: 420.5, y: 360.5))
+        s.key("z", .command).key("z", .command)
+        XCTAssertEqual(arrow.end, CGPoint(x: 400.5, y: 300.5))
+
+        s.click(600, 200).drag(700, 300, 720, 340)
+        XCTAssertEqual(drawing.items[1].outline, CGRect(x: 500.5, y: 200.5, width: 220, height: 140))
+        XCTAssertEqual(at(500, 270), .resizeLeftRight)
+        s.drag(500, 270, 450, 290)
+        XCTAssertEqual(drawing.items[1].outline, CGRect(x: 450.5, y: 200.5, width: 270, height: 140), "a side only goes one way")
+        s.drag(450, 200, 800, 400)
+        XCTAssertEqual(drawing.items[1].outline, CGRect(x: 720.5, y: 340.5, width: 80, height: 60), "past the other corner it flips")
+        s.drag(800, 400, 760, 360, shift: true)
+        XCTAssertEqual(drawing.items[1].outline.width, drawing.items[1].outline.height, "Shift makes it a square")
+
+        s.click(600, 430).drag(700, 460, 660, 440)
+        XCTAssertEqual(drawing.items[3].outline, CGRect(x: 500.5, y: 400.5, width: 160, height: 40), "the blocks too")
+        s.drag(660, 440, 500, 400)
+        XCTAssertFalse(drawing.items[3].isEmpty, "it can't be squeezed to nothing")
+
+        s.key("l").drag(800, 500, 820, 500).key("v").click(810, 500).drag(810, 500, 830, 520)
+        XCTAssertEqual(drawing.items.last?.outline, CGRect(x: 820.5, y: 520.5, width: 20, height: 0), "a short line can still be moved")
+        s.view.press(at: CGPoint(x: 840, y: 520))
+        s.view.move(to: CGPoint(x: 820, y: 520), straight: false) // onto its other end
+        s.view.release(at: CGPoint(x: 820, y: 520), straight: false)
+        s.key("z", .command)
+        XCTAssertEqual(drawing.items.last?.outline, CGRect(x: 800.5, y: 500.5, width: 20, height: 0), "that did nothing, so it isn't an undo")
+    }
+
+    func testTheSelectedDrawingChangesColorAndSize() {
+        let (s, drawing) = drawn(), blue = RGB(0x0A84FF)
+        let all: [(i: Int, x: CGFloat, y: CGFloat, hasColor: Bool, hasSize: Bool)] = [
+            (0, 300, 250, true, true), (1, 600, 200, true, true), (2, 300, 405, true, true), (3, 600, 430, false, false),
+            (4, 800, 200, true, true), (5, 800, 300, false, true), (6, 220, 550, true, true),
+        ]
+        for (i, x, y, hasColor, hasSize) in all {
+            s.click(x, y)
+            let before = drawing.items[i], what = "\(type(of: before))"
+            if hasColor {
+                XCTAssertEqual(drawing.color.hex, i == 2 ? "#FFE000" : "#FF3B30", "\(what): the toolbar shows its color")
+                drawing.color = blue
+                XCTAssertEqual(drawing.items[i].ink?.color, blue, what)
+                XCTAssertEqual(drawing.color, blue, what)
+                s.key("z", .command)
+                XCTAssertTrue(drawing.items[i] === before && drawing.selected === before, what)
+            }
+            for _ in 0..<3 { s.view.turnWheel(1) }
+            XCTAssertEqual(drawing.size, hasSize ? 7 : 4, what)
+            XCTAssertEqual(drawing.items[i].ink?.size, hasSize ? 7 : nil, what)
+            if hasSize { s.key("z", .command) }
+            XCTAssertTrue(drawing.items[i] === before, "\(what): a few turns are one undo")
+        }
+        s.click(900, 640)
+        XCTAssertEqual(drawing.color.hex, "#FF3B30")
+        XCTAssertEqual(drawing.size, 4, "the next drawing starts like before")
+    }
+
+    func testTextCanBeTypedAgain() throws {
+        let (s, drawing) = drawn(), canvas = s.view.canvas
+        var text: TextAnnotation? { drawing.items.indices.contains(6) ? drawing.items[6] as? TextAnnotation : nil }
+        let before = try XCTUnwrap(text)
+        func open() {
+            s.click(220, 550)
+            s.view.press(at: CGPoint(x: 220, y: 550), clicks: 2)
+            s.view.release(at: CGPoint(x: 220, y: 550), straight: false)
+            XCTAssertTrue(canvas.isTyping)
+            XCTAssertTrue(drawing.retyped === text, "the picture leaves it out while typing")
+        }
+        open()
+        s.click(900, 640)
+        XCTAssertTrue(text === before, "nothing changed, so there's nothing to undo")
+
+        open()
+        canvas.type(" today")
+        drawing.size = 8
+        s.click(900, 640)
+        XCTAssertEqual(text?.text, "Fix this today", "typing goes on at the end")
+        XCTAssertEqual(text?.ink?.size, 8)
+        XCTAssertEqual(text?.origin, before.origin)
+        XCTAssertEqual(drawing.items.count, 7)
+        s.key("z", .command)
+        XCTAssertTrue(text === before)
+
+        open()
+        canvas.type(", or not")
+        drawing.undo() // with its button, while typing
+        XCTAssertFalse(canvas.isTyping)
+        XCTAssertTrue(text === before)
+        open()
+        drawing.pointer = CGPoint(x: 220, y: 550)
+        XCTAssertFalse(drawing.eraseItem(), "not while it's open")
+        s.click(900, 640)
+
+        s.key("t")
+        s.view.move(to: CGPoint(x: 220, y: 550), straight: false)
+        XCTAssertEqual(canvas.pointedCursor, .iBeam)
+        s.click(220, 550)
+        XCTAssertTrue(canvas.isTyping, "with the text tool one click is enough")
+        canvas.subviews.compactMap { $0 as? TypingView }.first?.string = ""
+        s.click(900, 640)
+        XCTAssertEqual(drawing.items.count, 6, "without letters it's gone")
+        s.key("z", .command).drag(220, 550, 260, 570)
+        XCTAssertFalse(canvas.isTyping)
+        XCTAssertEqual(text?.origin, CGPoint(x: before.origin.x + 40, y: before.origin.y + 20), "and dragging moves it")
+    }
+
+    func testQuickPressesOnADrawingDontCopy() {
+        let (s, _) = drawn()
+        s.click(800, 200)
+        s.view.press(at: CGPoint(x: 800, y: 200), clicks: 2)
+        s.view.release(at: CGPoint(x: 800, y: 200), straight: false)
+        XCTAssertTrue(s.results.isEmpty, "you may want to drag it")
+        s.view.press(at: CGPoint(x: 600, y: 600), clicks: 2)
+        XCTAssertEqual(s.results.map(\.action), [.copy])
+    }
+
+    // MARK: Windows and recording
+
+    private let front = PxRect(x: 90, y: 60, width: 900, height: 640), behind = PxRect(x: 600, y: 400, width: 600, height: 390)
+
+    private func withWindows(_ mode: OverlayMode = .screenshot) -> Session {
+        let s = Session(mode, windows: [front, behind])
+        s.view.setHasMouse(true, at: CGPoint(x: 1250, y: 100))
+        return s
+    }
+
+    func testAClickTakesTheWindowUnderIt() {
+        let s = withWindows()
+        func pointed(_ x: CGFloat, _ y: CGFloat) -> PxRect? {
+            s.view.move(to: CGPoint(x: x, y: y), straight: false)
+            return s.view.pointedWindow
+        }
+        XCTAssertEqual(pointed(700, 500), front, "the one you see")
+        XCTAssertEqual(pointed(1100, 500), behind)
+        XCTAssertNil(pointed(1250, 100), "just the wallpaper")
+        s.click(1250, 100)
+        XCTAssertNil(s.view.area)
+
+        s.click(700, 500)
+        XCTAssertEqual(s.view.area, front)
+        XCTAssertNil(s.view.pointedWindow)
+        s.click(1250, 100)
+        XCTAssertNil(s.view.area, "a click outside clears it")
+        s.drag(200, 200, 400, 300)
+        XCTAssertEqual(s.view.area, PxRect(x: 200, y: 200, width: 201, height: 101), "dragging works like before")
+
+        let quick = withWindows().click(700, 500)
+        quick.view.press(at: CGPoint(x: 700, y: 500), clicks: 2)
+        XCTAssertEqual(quick.results.map(\.action), [.copy], "a double-click copies it right away")
+        XCTAssertEqual(quick.results.first?.area, front)
+        XCTAssertEqual(withWindows(.grabText).click(700, 500).results.first?.area, front)
+        let ruler = withWindows(.ruler)
+        ruler.view.move(to: CGPoint(x: 700, y: 500), straight: false)
+        XCTAssertNil(ruler.view.pointedWindow)
+    }
+
+    func testAClickLetsGoOfTheSelectionOnAnotherScreen() {
+        let s = withWindows()
+        var isSelectedElsewhere = true
+        s.view.isSelectedElsewhere = { isSelectedElsewhere }
+        s.view.onSelect = { isSelectedElsewhere = false }
+        s.view.move(to: CGPoint(x: 700, y: 500), straight: false)
+        XCTAssertNil(s.view.pointedWindow)
+        s.click(700, 500)
+        XCTAssertNil(s.view.area)
+        XCTAssertFalse(isSelectedElsewhere)
+        s.click(700, 500)
+        XCTAssertEqual(s.view.area, front)
+    }
+
+    func testTheRecordingHotkeyStartsAsSoonAsSomethingIsSelected() {
+        let area = PxRect(x: 200, y: 150, width: 500, height: 300), everything = PxRect(x: 0, y: 0, width: 1280, height: 800)
+        for (session, expected) in [(withWindows(.record).drag(200, 150, 699, 449), area), (withWindows(.record).click(700, 500), front), (withWindows(.record).key("a", .command), everything)] {
+            XCTAssertEqual(session.results.map(\.action), [.record])
+            XCTAssertEqual(session.results.first?.area, expected)
+        }
+        let s = Session().drag(200, 150, 699, 449)
+        XCTAssertTrue(s.results.isEmpty)
+        s.view.setMode(.record)
+        XCTAssertEqual(s.results.map(\.action), [.record], "with something selected already, that's what it records")
+        XCTAssertEqual(s.results.first?.area, area)
+    }
+
+    // MARK: Opening the last screenshot again
+
+    func testAFinishedScreenshotOpensTheWayItWas() async throws {
+        let (s, drawing) = drawn(), area = try XCTUnwrap(s.view.area), screen = NSScreen.screens[0]
+        s.key("c", .command)
+        let result = try XCTUnwrap(s.results.first)
+        let shot = ScreenShot(screen: screen, picture: s.view.picture, scale: screen.backingScaleFactor, windows: [front])
+        let last = LastShot(shot.picture, scale: shot.scale, area: result.area, items: result.annotations, from: shot)
+        let before = shot.picture.composed(area, last.items)
+        await last.pack()
+        XCTAssertFalse(last.picture === shot.picture, "it's packed")
+
+        let again = try XCTUnwrap(last.onScreen())
+        XCTAssertEqual(again.windows, [front])
+        XCTAssertTrue(again.picture.pixels.elementsEqual(shot.picture.pixels) { $0 & 0xFFFFFF == $1 & 0xFFFFFF })
+        let view = OverlayView(picture: again.picture, scale: 1, mode: .screenshot, ink: RGB(0xFF3B30))
+        view.restore(last.area, last.items)
+        XCTAssertEqual(view.area, area)
+        XCTAssertEqual(view.drawing.items.count, drawing.items.count)
+        XCTAssertFalse(view.drawing.canUndo)
+        let after = again.picture.composed(area, view.drawing.items)
+        XCTAssertTrue(after.pixels.elementsEqual(before.pixels) { $0 & 0xFFFFFF == $1 & 0xFFFFFF }, "every pixel is the same, the made-up blocks too")
+        XCTAssertNil(LastShot(shot.picture, scale: 1, area: area, items: [], from: nil).onScreen(), "a scrolling capture was never on the screen like that")
+    }
+
+    func testTheCrosshairShowsOnAnyBackground() {
+        let size = Int(Crosshair.size)
+        for gray in [0, 96, 183, 255] as [UInt32] { // 183 is a white page while picking an area
+            let picture = PixelBuffer(width: size, height: size, fill: gray * 0x010101)
+            picture.draw { _ in Crosshair.draw() }
+            let (x, y) = (size / 4, size / 2) // halfway along the left arm
+            XCTAssertEqual(picture[x, y] & 255, 255, "the arm is white")
+            XCTAssertEqual(picture[size / 2, y] & 255, 255, "also at the mouse")
+            XCTAssertLessThan(picture[x, y + 1] & 255, 100, "its edge is dark")
+        }
     }
 }

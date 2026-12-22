@@ -18,6 +18,19 @@ public readonly record struct Hotkey(ModifierKeys Modifiers, Key Key)
     /// <summary>For the screen: "Win + Shift + Z".</summary>
     public string Display => IsNone ? "None" : string.Join(" + ", Parts(KeyName(Key)));
 
+    /// <summary>
+    /// When this is the hotkey of the first screen, the hotkeys of all of them: the same modifiers with 1, 2, 3 and so on.
+    /// Never more than 9.
+    /// </summary>
+    public IEnumerable<Hotkey> Numbered(int count)
+    {
+        var modifiers = Modifiers;
+        return IsNone ? [] : Enumerable.Range(1, Math.Clamp(count, 1, 9)).Select(n => new Hotkey(modifiers, Key.D0 + n));
+    }
+
+    /// <summary>For the screen, when <see cref="Numbered"/>: "Ctrl + Alt + 1 to 3".</summary>
+    public string NumberedDisplay(int count) => IsNone ? Display : string.Join(" + ", Parts(Math.Clamp(count, 1, 9) switch { 1 => "1", 2 => "1 or 2", int n => $"1 to {n}" }));
+
     /// <summary>For the settings file: "Win+Shift+Z".</summary>
     public override string ToString() => IsNone ? "" : string.Join('+', Parts(Key == Key.PrintScreen ? "PrintScreen" : Key.ToString()));
 

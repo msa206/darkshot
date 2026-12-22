@@ -17,6 +17,7 @@ public static class Theme
     public static readonly SolidColorBrush AccentHover = Brush(0x62, 0xE8, 0xB0);
     public static readonly SolidColorBrush OnAccent = Brush(0x07, 0x1A, 0x11);
     public static readonly SolidColorBrush Warning = Brush(0xFF, 0xB3, 0x40);
+    public static readonly SolidColorBrush Recording = Brush(0xFF, 0x4D, 0x42);
 
     public static readonly FontFamily Font = new("Segoe UI Variable Text, Segoe UI");
     private static readonly Typeface Regular = new(Font, FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);

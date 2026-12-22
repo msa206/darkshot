@@ -1,4 +1,5 @@
 import AppKit
+import CoreVideo
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -59,6 +60,16 @@ final class PixelBuffer: @unchecked Sendable {
         let context = makeContext()
         context.interpolationQuality = .none
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
+    /// A picture from a film of the screen, with blue, green, red and an unused byte for each pixel.
+    convenience init(_ frame: CVPixelBuffer) {
+        self.init(width: CVPixelBufferGetWidth(frame), height: CVPixelBufferGetHeight(frame))
+        CVPixelBufferLockBaseAddress(frame, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
+        guard let from = CVPixelBufferGetBaseAddress(frame), let to = pixels.baseAddress else { return }
+        let rowBytes = CVPixelBufferGetBytesPerRow(frame) // often a bit more than the row needs
+        for y in 0..<height { memcpy(to + y * width, from + y * rowBytes, width * 4) }
     }
 
     deinit { munmap(pixels.baseAddress, pixels.count * 4) }

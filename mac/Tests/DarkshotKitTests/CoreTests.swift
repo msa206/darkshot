@@ -69,7 +69,7 @@ final class SmallThingsTests: XCTestCase {
     }
 
     func testEverySymbolExists() {
-        for name in Tool.allCases.map(\.symbol) + ["arrow.uturn.backward", "arrow.uturn.forward", "chevron.down.2", "text.viewfinder", "link", "square.and.arrow.down", "doc.on.doc", "xmark", "stop.fill", "camera.viewfinder", "eyedropper", "ruler", "folder", "gearshape", "power"] {
+        for name in Tool.allCases.map(\.symbol) + ["arrow.uturn.backward", "arrow.uturn.forward", "chevron.down.2", "text.viewfinder", "link", "square.and.arrow.down", "doc.on.doc", "xmark", "stop.fill", "cursorarrow", "video", "trash", "return", "stop.circle", "camera.viewfinder", "eyedropper", "ruler", "folder", "gearshape", "power"] {
             XCTAssertNotNil(NSImage(systemSymbolName: name, accessibilityDescription: nil), name)
         }
     }
@@ -84,23 +84,57 @@ final class SmallThingsTests: XCTestCase {
         XCTAssertFalse(Hotkey(keyCode: 6, [.option], "Z").isAllowed)
     }
 
+    func testScreenHotkeysCountScreensFromTheLeft() {
+        let first = Hotkey(keyCode: 18, [.control, .option], "1")
+        XCTAssertEqual(first.numbered(3).map(\.display), ["⌃⌥1", "⌃⌥2", "⌃⌥3"])
+        XCTAssertEqual(first.numbered(3).map(\.keyCode), [18, 19, 20])
+        XCTAssertEqual(first.numbered(12).count, 9, "there's no key for 10")
+        XCTAssertEqual([1, 2, 3].map(first.numberedDisplay), ["⌃⌥1", "⌃⌥1 or 2", "⌃⌥1 to 3"])
+        XCTAssertTrue(Hotkey(keyCode: 89, [.control], "7").isNumber, "on the keypad")
+        XCTAssertFalse(Hotkey(keyCode: 6, [.control], "Z").isNumber)
+
+        let frames = [0.0, 1920, -1920].map { CGRect(x: $0, y: 0, width: 1920, height: 1080) } + [CGRect(x: 0, y: 1080, width: 1920, height: 1080)]
+        XCTAssertEqual(Overlay.leftToRight(frames), [2, 3, 0, 1], "the one on top comes first, and y goes up on a Mac")
+    }
+
     func testSettingsAreRemembered() throws {
         let store = try XCTUnwrap(UserDefaults(suiteName: "darkshot-test"))
         store.removePersistentDomain(forName: "darkshot-test")
         let first = Settings(store: store)
         XCTAssertEqual(first.screenshotKey?.display, "⇧⌘2")
+        XCTAssertEqual(first.screenKey?.display, "⌃⌥1")
+        XCTAssertEqual(first.reopenKey?.display, "⌃⌥Z")
+        XCTAssertEqual(first.recordKey?.display, "⌃⇧G")
         XCTAssertTrue(first.saveEverything)
         first.screenshotKey = nil
         first.rulerKey = Hotkey(keyCode: 40, [.command, .control], "K")
+        first.recordKey = nil
         first.ink = RGB(0x0A84FF)
         first.folder = URL(fileURLWithPath: "/tmp/shots", isDirectory: true)
         first.saveEverything = false
         let second = Settings(store: store)
         XCTAssertNil(second.screenshotKey, "cleared stays cleared")
         XCTAssertEqual(second.rulerKey?.display, "⌃⌘K")
+        XCTAssertNil(second.recordKey)
         XCTAssertEqual(second.ink, RGB(0x0A84FF))
         XCTAssertEqual(second.folder.path, "/tmp/shots")
         XCTAssertFalse(second.saveEverything)
+    }
+
+    func testTheWindowsThatAClickCanTake() {
+        func window(_ layer: Int, _ x: Double, _ y: Double, _ width: Double, _ height: Double, owner: Int = -1, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowLayer as String: layer, kCGWindowOwnerPID as String: owner, kCGWindowAlpha as String: alpha,
+             kCGWindowBounds as String: ["X": x, "Y": y, "Width": width, "Height": height] as NSDictionary]
+        }
+        let own = Int(ProcessInfo.processInfo.processIdentifier)
+        let list = [
+            window(25, 1500, 0, 30, 24), window(24, 1440, 0, 1440, 24), // the menu bar
+            window(101, 1500, 24, 200, 300), window(0, 1400, 100, 500, 400), // a menu, and a window partly on the other screen
+            window(0, 1500, 200, 300, 200, owner: own), window(0, 1500, 200, 300, 200, alpha: 0), window(0, 1500, 200, 300, 8), window(20, 1440, 800, 1440, 100), // the Dock comes last
+            window(0, 100, 100, 500, 400), // on the other screen
+        ]
+        let found = ScreenGrabber.windows(in: list, on: CGRect(x: 1440, y: 0, width: 1440, height: 900), scale: 2, picture: PxRect(x: 0, y: 0, width: 2880, height: 1800))
+        XCTAssertEqual(found, [PxRect(x: 120, y: 48, width: 400, height: 600), PxRect(x: 0, y: 200, width: 920, height: 800)], "in pixels of this screen, the one in front first")
     }
 
     func testFilesInTheSameSecondGetDifferentNames() throws {
@@ -110,6 +144,9 @@ final class SmallThingsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: files[1]), Data([1]))
         XCTAssertTrue(files[1].lastPathComponent.hasSuffix("_2.png"))
         XCTAssertEqual(Output.pasteable(files[0]), "\"\(files[0].path)\"")
+        let gif = try Output.save(Data([1]), to: folder, at: Date(timeIntervalSince1970: 1_700_000_000), extension: "gif")
+        XCTAssertEqual(gif.deletingPathExtension(), files[0].deletingPathExtension())
+        XCTAssertEqual(gif.pathExtension, "gif")
     }
 }
 
@@ -132,7 +169,7 @@ final class PictureTests: XCTestCase {
     }
 
     func testPixelsWithoutAnAnnotationStayExact() {
-        let picture = noise(400, 300), box = BoxAnnotation(start: CGPoint(x: 120, y: 120), color: RGB(0xFF0000), width: 4)
+        let picture = noise(400, 300), corner = CGPoint(x: 120, y: 120), box = BoxAnnotation(start: corner, end: corner, ink: Ink(color: RGB(0xFF0000), size: 4, scale: 1))
         box.drag(to: CGPoint(x: 200, y: 180), straight: false)
         let result = picture.composed(PxRect(x: 50, y: 40, width: 300, height: 200), [box])
         XCTAssertEqual(result[0, 0], picture[50, 40])
@@ -153,7 +190,7 @@ final class PictureTests: XCTestCase {
         let other = PixelateAnnotation.blocks(page("something else"), area, block: 14, seed: 1)
         XCTAssertTrue(one.pixels.elementsEqual(other.pixels), "the blocks say nothing about what's under them")
         _ = PixelateAnnotation.blocks(text, text.bounds, block: 14, seed: 1) // nothing around it to take a color from
-        let annotation = PixelateAnnotation(picture: text, start: CGPoint(x: 5, y: 10), block: 14)
+        let annotation = PixelateAnnotation(picture: text, start: CGPoint(x: 5, y: 10), end: CGPoint(x: 5, y: 10), block: 14)
         annotation.drag(to: CGPoint(x: 254, y: 49), straight: false)
         let result = text.composed(text.bounds, [annotation])
         for y in 11..<49 { for x in 7..<253 { XCTAssertEqual(result[x, y], result[(x - 5) / 14 * 14 + 6, (y - 10) / 14 * 14 + 11]) } }

@@ -94,26 +94,27 @@ enum Toast {
     }
 }
 
-/// Shown during a scrolling capture: a frame around the area, and a pill that says what to do and how tall the picture is.
-@MainActor
-final class ScrollHud {
-    private let frame: FloatingWindow, pill: FloatingWindow
-    private static let start = "Scroll down inside the frame"
-    private let border = NSView(), text = NSTextField(labelWithAttributedString: Theme.label(ScrollHud.start, size: 13))
-    private let startHeight: Int
+/// A line around an area of the screen, just outside of it. Clicks and scrolling go through.
+private final class AreaFrame: FloatingWindow {
+    private let border = NSView()
 
     /// - Parameter area: in AppKit's desktop coordinates, which count from the bottom.
-    init(area: CGRect, screen: NSScreen, done: @escaping () -> Void) {
-        startHeight = Int((area.height * screen.backingScaleFactor).rounded())
+    init(_ area: CGRect) {
+        super.init(border, frame: area.insetBy(dx: -3, dy: -3), ignoresMouse: true)
         border.wantsLayer = true
-        border.layer?.borderColor = Theme.accent.cgColor
         border.layer?.borderWidth = 3
         border.layer?.cornerRadius = 2
-        frame = FloatingWindow(border, frame: area.insetBy(dx: -3, dy: -3), ignoresMouse: true)
+        paint(Theme.accent)
+        orderFrontRegardless()
+    }
 
-        let button = IconButton("Done", keys: "↩", symbol: "return", title: "Done", action: done)
-        text.widthAnchor.constraint(equalToConstant: 225).isActive = true // the longest message, so the button stays where it is
-        let row = NSStackView(views: [text, button])
+    func paint(_ color: NSColor) { border.layer?.borderColor = color.cgColor }
+}
+
+/// A row of text and buttons next to an area of the screen: under it, or else above it, or else inside.
+private final class AreaPill: FloatingWindow {
+    init(_ title: String, _ parts: [NSView], near area: CGRect, on screen: NSScreen) {
+        let row = NSStackView(views: parts)
         row.spacing = 10
         let panel = FloatingView(), room: CGFloat = 12
         panel.fill(with: row, padding: 8)
@@ -125,9 +126,32 @@ final class ScrollHud {
         var y = area.minY - size.height
         if y < visible.minY { y = area.maxY }
         if y + size.height > visible.maxY { y = visible.minY }
-        pill = FloatingWindow(holder, frame: CGRect(x: max(visible.minX, min(area.midX - size.width / 2, visible.maxX - size.width)).rounded(), y: y.rounded(), width: size.width, height: size.height))
-        frame.orderFrontRegardless()
-        pill.orderFrontRegardless()
+        super.init(holder, frame: CGRect(x: max(visible.minX, min(area.midX - size.width / 2, visible.maxX - size.width)).rounded(), y: y.rounded(), width: size.width, height: size.height))
+        self.title = title
+        orderFrontRegardless()
+    }
+
+    /// Text that keeps its width, so the buttons stay where they are.
+    static func text(_ text: String, width: CGFloat) -> NSTextField {
+        let field = NSTextField(labelWithAttributedString: Theme.label(text, size: 13))
+        field.widthAnchor.constraint(equalToConstant: width).isActive = true
+        return field
+    }
+}
+
+/// Shown during a scrolling capture: a frame around the area, and a pill that says what to do and how tall the picture is.
+@MainActor
+final class ScrollHud {
+    private static let start = "Scroll down inside the frame"
+    private let frame: AreaFrame, pill: AreaPill
+    private let text = AreaPill.text(ScrollHud.start, width: 225) // as wide as the longest message
+    private let startHeight: Int
+
+    /// - Parameter area: in AppKit's desktop coordinates, which count from the bottom.
+    init(area: CGRect, screen: NSScreen, done: @escaping () -> Void) {
+        startHeight = Int((area.height * screen.backingScaleFactor).rounded())
+        frame = AreaFrame(area)
+        pill = AreaPill("Darkshot scrolling", [text, IconButton("Done", keys: "↩", symbol: "return", title: "Done", action: done)], near: area, on: screen)
     }
 
     /// - Parameters:
@@ -136,11 +160,55 @@ final class ScrollHud {
     func update(_ height: Int, lost: Bool) {
         let message = lost ? "Too fast. Scroll back up a little" : height <= startHeight ? Self.start : "Keep scrolling. \(height.formatted()) px so far"
         text.attributedStringValue = Theme.label(message, size: 13, color: lost ? Theme.warning : Theme.text)
-        border.layer?.borderColor = (lost ? Theme.warning : Theme.accent).cgColor
+        frame.paint(lost ? Theme.warning : Theme.accent)
     }
 
     func close() {
         frame.close()
         pill.close()
+    }
+}
+
+/// Shown while recording a GIF: a frame around the area, and a pill with the time, the size of the file and the buttons.
+@MainActor
+final class RecordHud {
+    private let frame: AreaFrame, pill: AreaPill
+    private let dot = NSView(), text = AreaPill.text("Starting in 3", width: 110)
+
+    /// - Parameters:
+    ///   - area: in AppKit's desktop coordinates, which count from the bottom.
+    ///   - keys: what stops it too, for the button.
+    init(area: CGRect, screen: NSScreen, keys: String?, stop: @escaping () -> Void, discard: @escaping () -> Void) {
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 5
+        dot.layer?.backgroundColor = Theme.accent.cgColor
+        dot.widthAnchor.constraint(equalToConstant: 10).isActive = true
+        dot.heightAnchor.constraint(equalToConstant: 10).isActive = true
+        frame = AreaFrame(area)
+        pill = AreaPill("Darkshot recording", [
+            dot, text,
+            IconButton("Stop", keys: keys ?? "", symbol: "stop.fill", title: keys.map { "Stop (\($0))" } ?? "Stop", action: stop),
+            IconButton("Discard", keys: "", symbol: "trash", title: "Discard", isPrimary: false, action: discard),
+        ], near: area, on: screen)
+    }
+
+    func countDown(_ seconds: Int) { text.attributedStringValue = Theme.label("Starting in \(seconds)", size: 13) }
+
+    /// - Parameters:
+    ///   - time: how long it has been filming, in seconds.
+    ///   - bytes: the size of the file so far.
+    func update(_ time: TimeInterval, _ bytes: Int) {
+        text.attributedStringValue = Theme.label("\(Int(time) / 60):\(String(format: "%02d", Int(time) % 60))   \(Self.sizeText(bytes))", size: 13)
+        dot.layer?.backgroundColor = Theme.recording.cgColor
+        frame.paint(Theme.recording)
+    }
+
+    func close() {
+        frame.close()
+        pill.close()
+    }
+
+    nonisolated static func sizeText(_ bytes: Int) -> String {
+        bytes < 1_000_000 ? "\(max(1, bytes / 1000)) KB" : String(format: "%.1f MB", Double(bytes) / 1e6)
     }
 }

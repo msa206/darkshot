@@ -45,6 +45,7 @@ final class IconButton: NSView {
     let keys: String
     private let symbol: String?
     private let title: String?
+    private let isPrimary: Bool
     private let action: () -> Void
     private var isHovered = false, isPressed = false
 
@@ -56,9 +57,14 @@ final class IconButton: NSView {
     var isActive = false { didSet { needsDisplay = true } }
     var isEnabled = true { didSet { needsDisplay = true } }
 
-    init(_ label: String, keys: String, symbol: String?, title: String? = nil, action: @escaping () -> Void) {
+    /// - Parameters:
+    ///   - title: shown next to the symbol.
+    ///   - isPrimary: a button with a title stands out, unless this says no.
+    init(_ label: String, keys: String, symbol: String?, title: String? = nil, isPrimary: Bool = true, action: @escaping () -> Void) {
         (self.label, self.keys, self.symbol, self.title, self.action) = (label, keys, symbol, title, action)
-        super.init(frame: CGRect(x: 0, y: 0, width: title == nil ? 32 : 78, height: 32))
+        self.isPrimary = isPrimary && title != nil
+        super.init(frame: .zero)
+        setFrameSize(intrinsicContentSize)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
         setAccessibilityLabel(label)
@@ -68,7 +74,10 @@ final class IconButton: NSView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: title == nil ? 32 : 78, height: 32) }
+    override var intrinsicContentSize: NSSize {
+        NSSize(width: title.map { max(78, ceil(Theme.label($0, size: 13, bold: true).size().width) + 44) } ?? 32, height: 32)
+    }
+
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func accessibilityPerformPress() -> Bool { action(); return true }
@@ -95,7 +104,6 @@ final class IconButton: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let isPrimary = title != nil
         let back: NSColor? = isPrimary ? (isHovered ? Theme.accentHover : Theme.accent) : isActive ? Theme.accent : isHovered && isEnabled ? Theme.hover : nil
         if let back {
             back.setFill()
@@ -152,12 +160,12 @@ class Strip: FloatingView {
     }
 }
 
-/// Drawing tools, color and size, undo and redo.
+/// Drawing tools, color and size, undo and redo. Without a drawing tool, what's already drawn can be changed.
 final class ToolStrip: Strip {
     private let drawing: Drawing
     private var tools: [(tool: Tool, button: IconButton)] = []
     private(set) var stamps: [(stamp: Stamp, button: IconButton)] = []
-    private let undo: IconButton, redo: IconButton
+    private let select: IconButton, undo: IconButton, redo: IconButton
     let swatch: IconButton
 
     /// The stamps to choose from, right after their button while it's on, and how big the toolbar is without and with them.
@@ -167,6 +175,7 @@ final class ToolStrip: Strip {
     init(_ drawing: Drawing, vertical: Bool, onPalette: @escaping () -> Void) {
         self.drawing = drawing
         swatch = IconButton("Color and size", keys: "Scroll to resize", symbol: nil, action: onPalette)
+        select = IconButton("Move and change", keys: "V", symbol: "cursorarrow") { drawing.tool = nil }
         undo = IconButton("Undo", keys: "⌘Z", symbol: "arrow.uturn.backward") { drawing.undo() }
         redo = IconButton("Redo", keys: "⇧⌘Z", symbol: "arrow.uturn.forward") { drawing.redo() }
         super.init()
@@ -188,7 +197,7 @@ final class ToolStrip: Strip {
             button.drawContent = { bounds in
                 guard let context = NSGraphicsContext.current?.cgContext else { return }
                 let middle = stamp == .pointer ? CGPoint(x: bounds.midX - 6.4, y: bounds.midY - 10) : CGPoint(x: bounds.midX, y: bounds.midY)
-                StampAnnotation(center: middle, stamp: stamp, radius: 9).draw(in: context)
+                StampAnnotation(center: middle, stamp: stamp, ink: Ink(color: RGB(0), size: 4, scale: 9 / 17)).draw(in: context) // 9 points around the middle
             }
             return (stamp, button)
         }
@@ -200,6 +209,7 @@ final class ToolStrip: Strip {
 
         var views: [NSView] = tools.map(\.button)
         views.insert(drawer, at: (tools.firstIndex { $0.tool == .stamp } ?? 0) + 1)
+        views.insert(select, at: 0)
         views += [Self.separator(vertical: vertical), swatch, Self.separator(vertical: vertical), undo, redo]
         build(views, vertical: vertical)
         closedSize = frame.size
@@ -209,6 +219,7 @@ final class ToolStrip: Strip {
     }
 
     func refresh() {
+        select.isActive = drawing.tool == nil
         for (tool, button) in tools { button.isActive = tool == drawing.tool }
         for (stamp, button) in stamps { button.isActive = stamp == drawing.stamp }
         let isOpen = drawing.tool == .stamp
@@ -230,6 +241,7 @@ final class ActionStrip: Strip {
         for action in actions {
             let (label, keys, symbol): (String, String, String) = switch action {
             case .scroll: ("Scrolling capture", "S", "chevron.down.2")
+            case .record: ("Record a GIF", "F", "video")
             case .grabText: ("Copy the text in it", "G", "text.viewfinder")
             case .copyPath: ("Save and copy file path", "⇧⌘C", "link")
             case .save: ("Save", "⌘S", "square.and.arrow.down")
