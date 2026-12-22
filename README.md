@@ -3,6 +3,21 @@
 A screenshot tool for Windows and Mac. Press a key, drag, draw if you want, copy. It records GIFs too.
 It lives in the tray or menu bar, and everything happens on your computer: nothing is uploaded.
 
+![Taking a screenshot: press PrtScn, drag, draw an arrow, type, hide the email addresses, number the steps, and copy](docs/demo.gif)
+
+**[Download for Windows](https://github.com/msa206/darkshot/releases/download/windows-1.3.0/Darkshot-windows.zip)**
+([how to install it](#install-on-windows)) · **[Install on a Mac](#install-on-a-mac)**
+
+## What it does
+
+| | |
+|---|---|
+| ![A screenshot with an arrow, a box, text, a highlight, steps, stamps and pixelated email addresses](docs/annotate.png) **Draw on it.** Arrows, boxes, lines, a pen that steadies your hand, a highlighter, text, and pixelate for what nobody should read. | ![The window under the mouse is lit up and the rest of the screen is dark](docs/window.png) **Click a window** to take just that window, or drag over any part of the screen. |
+| ![A selected arrow with a dot at each end](docs/change.png) **Change what you drew.** Move it, reshape it, give it another color, or type in a text again. | ![Numbered steps and six kinds of stamps next to the rows of a table](docs/stamps.png) **Steps and stamps.** Steps count up by themselves, and renumber when you erase one. |
+| ![A magnifier with the pixels around the mouse and the color #976988](docs/color.png) **Pick a color** from anywhere on the screen, with the pixels zoomed in. A click copies it. | ![A button being measured, 110 by 36 pixels](docs/ruler.png) **Measure things.** Point at something to get its size, or drag a box. |
+| ![A selection over the text of a note](docs/text.png) **Copy text** out of pictures, videos, and anything else you can see but not select. | ![A red frame around a chart, with the time, the file size, and buttons to stop or discard](docs/record.png) **Record a GIF** of any part of the screen. It's on the clipboard when you stop. |
+| ![A long web page as one picture, in a window with the drawing tools](docs/scroll.png) **Scrolling capture.** Scroll down a page, and it becomes one tall picture you can draw on. | ![Settings with a box for each hotkey, the save folder and the default color](docs/settings.png) **Make it yours.** Every hotkey, where files go, and the color you start with. |
+
 Both versions do the same things, but each is its own app made for its system: C# and WPF in `windows/`, Swift and AppKit
 in `mac/`.
 
@@ -67,16 +82,36 @@ Privacy & Security.
 
 ## Install on Windows
 
+Needs 64-bit Windows 10 or 11.
+
+1. Download [Darkshot-windows.zip](https://github.com/msa206/darkshot/releases/download/windows-1.3.0/Darkshot-windows.zip).
+2. Right-click it and choose Extract All.
+3. Open `Install` in the new folder. Darkshot starts right away, and it's in the Start menu from then on.
+
+Windows may say that it protected your PC, because Darkshot isn't registered with Microsoft. Choose More info, then Run anyway.
+
+To update, do the same with the newer zip. Your settings stay.
+
+To uninstall: turn off "Start with Windows" in Settings, quit from the tray menu, and delete
+`%LOCALAPPDATA%\Programs\Darkshot`, `%APPDATA%\Darkshot` and the Start menu shortcut.
+
+## Build the Windows version
+
 In the `windows` folder:
 
     .\build.ps1              build, install to %LOCALAPPDATA%\Programs\Darkshot, and start it
     .\build.ps1 -OutputOnly  only build
+    .\build.ps1 -Package     make the zip for a release
     .\build.ps1 -Test        only run the tests
 
 It needs the .NET 10 SDK. The installed app doesn't need anything.
 
-To uninstall: turn off "Start with Windows" in Settings, quit from the tray menu, and delete
-`%LOCALAPPDATA%\Programs\Darkshot`, `%APPDATA%\Darkshot` and the Start menu shortcut.
+To release it, change the version in `Darkshot.csproj`, `app.manifest` and the links in this file, then:
+
+    .\build.ps1 -Package
+    gh release create windows-1.3.0 artifacts\Darkshot-windows.zip --title "Darkshot 1.3.0 for Windows" --latest=false
+
+**Keep `--latest=false`.** The Mac install line downloads from the latest release, so that has to be a Mac one.
 
 ## Build the Mac version
 
@@ -107,6 +142,8 @@ Things that aren't obvious on Windows:
   setting off while it runs and puts it back when it quits. See `PrintScreenKey`.
 - Darkshot's own messages can't be captured, by any screenshot tool. That's on purpose, so they never end up in a picture.
 - The overlay tests save pictures to the folder in the `DARKSHOT_SNAPSHOTS` environment variable. Look at them after changing the UI.
+- The pictures in this file come from `Showcase.cs`, which draws the real overlay on a made-up desktop. To make them again, run
+  the tests with `DARKSHOT_SHOWCASE` set to the full path of `docs`. Git ignores pictures, so add them with `git add -f`.
 
 Things that aren't obvious on a Mac:
 

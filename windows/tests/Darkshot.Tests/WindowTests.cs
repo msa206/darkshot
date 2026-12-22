@@ -11,7 +11,7 @@ namespace Darkshot.Tests;
 public class WindowTests
 {
     /// <summary>Takes the content out of a window that was never shown and draws it.</summary>
-    private static PixelBuffer Picture(Window window, double width, double? height = null, Action<FrameworkElement>? before = null)
+    internal static PixelBuffer Picture(Window window, double width, double? height = null, Action<FrameworkElement>? before = null)
     {
         var content = (FrameworkElement)window.Content;
         window.Content = null;

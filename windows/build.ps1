@@ -3,9 +3,10 @@
 
     .\build.ps1              build, install to %LOCALAPPDATA%\Programs\Darkshot, and start it
     .\build.ps1 -OutputOnly  only build, into .\artifacts\Darkshot
+    .\build.ps1 -Package     only build, and make the zip for a release: .\artifacts\Darkshot-windows.zip
     .\build.ps1 -Test        only run the tests
 #>
-param([switch]$OutputOnly, [switch]$Test)
+param([switch]$OutputOnly, [switch]$Package, [switch]$Test)
 $ErrorActionPreference = 'Stop'
 
 # The .NET 10 SDK, installed for this user only. Get it again with Microsoft's dotnet-install.ps1 -Channel 10.0
@@ -23,27 +24,15 @@ if (Test-Path $output) { Remove-Item -Recurse -Force $output }
 if ($LASTEXITCODE -ne 0) { throw 'The build failed.' }
 if ($OutputOnly) { "Built: $output"; return }
 
-$installed = "$env:LOCALAPPDATA\Programs\Darkshot"
-$exe = Join-Path $installed 'Darkshot.exe'
-
-# Close the running copy, if any. It can't be replaced while it runs.
-if (Get-Process Darkshot -ErrorAction SilentlyContinue) {
-    Start-Process (Join-Path $output 'Darkshot.exe') '--quit' -Wait
-    Get-Process Darkshot -ErrorAction SilentlyContinue | Wait-Process -Timeout 10
+$artifacts = Split-Path $output
+Copy-Item (Join-Path $PSScriptRoot 'Install.*') $artifacts
+Copy-Item (Join-Path $PSScriptRoot '..\LICENSE*') $output
+if ($Package) {
+    $zip = Join-Path $artifacts 'Darkshot-windows.zip'
+    Compress-Archive -Force $output, (Join-Path $artifacts 'Install.cmd'), (Join-Path $artifacts 'Install.ps1') $zip
+    "Built: $zip"
+    return
 }
 
-if (Test-Path $installed) { Remove-Item -Recurse -Force $installed }
-New-Item -ItemType Directory -Force (Split-Path $installed) | Out-Null
-Move-Item $output $installed
-Remove-Item (Split-Path $output)
-
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath('Programs'))\Darkshot.lnk")
-$shortcut.TargetPath = $exe
-$shortcut.Description = 'Take, annotate and share screenshots'
-$shortcut.Save()
-
-# Start it from the desktop, like a click in the Start menu. With Start-Process it would belong to whatever ran this script,
-# and some coding tools force-close everything they started when their session ends. (8 = the desktop, 1 = as an object)
-$desktop = (New-Object -ComObject Shell.Application).Windows().FindWindowSW(0, 0, 8, [ref]0, 1)
-$desktop.Document.Application.ShellExecute($exe, '--background')
-"Installed and running: $exe"
+& (Join-Path $artifacts 'Install.ps1')
+Remove-Item -Recurse -Force $artifacts

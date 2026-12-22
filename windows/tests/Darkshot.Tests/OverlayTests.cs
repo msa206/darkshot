@@ -9,7 +9,7 @@ namespace Darkshot.Tests;
 [TestClass]
 public class OverlayTests
 {
-    private sealed class Session : IDisposable
+    internal sealed class Session : IDisposable
     {
         private readonly HwndSource _host;
         public readonly OverlayView View;
