@@ -1,8 +1,10 @@
 using System.IO;
+using System.Runtime.CompilerServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Darkshot.Tests;
 
@@ -24,7 +26,11 @@ public class Showcase
     {
         if (string.IsNullOrEmpty(Folder)) return;
         Directory.CreateDirectory(Folder);
-        Ui.Run(() => { Annotated(); Windows(); StepsAndStamps(); Changing(); Colors_(); Ruler(); Text(); Scrolling(); Recording(); Settings_(); });
+        Ui.Run(() =>
+        {
+            Annotated(); Windows(); PenAndLines(); Palette(); Changing(); StepsAndStamps(); Reopened(); OneScreen(); Saved(); PathCopied();
+            Colors_(); Ruler(); Text(); Scrolling(); Recording(); TrayMenu(); Settings_();
+        });
     }
 
     [TestMethod]
@@ -32,7 +38,7 @@ public class Showcase
     {
         if (string.IsNullOrEmpty(Folder)) return;
         Directory.CreateDirectory(Folder);
-        Ui.Run(Demo);
+        Ui.Run(() => { Demo(); UndoDemo(); });
     }
 
     // ---- The pictures ----
@@ -72,16 +78,127 @@ public class Showcase
         Save(s, "stamps", new(160, 310, 1040, 650));
     }
 
-    private static void Changing()
+    /// <summary>The top half of the page with a box, an arrow and a text on it.</summary>
+    private static OverlayTests.Session Drawn()
     {
-        using var s = Start();
+        var s = Start();
         s.Drag(Page.X, Page.Y, Page.Right - 1, 575);
         s.Press(Key.R).Drag(499, 206, 737, 306).Press(Key.A).Drag(568, 504, 704, 412);
         s.Press(Key.T).Click(384, 500);
         s.View.Annotations.TypeForTest("Best week yet!");
-        s.Click(960, 160).Press(Key.V).Click(636, 458);
+        return s.Click(960, 160);
+    }
+
+    private static void Changing()
+    {
+        using var s = Drawn();
+        s.Press(Key.V).Click(636, 458);
         s.View.PointerMove(new(704, 412));
         Save(s, "change", new(170, 30, 1040, 650), mouse: new(704, 412));
+    }
+
+    private static void PenAndLines()
+    {
+        using var s = Start();
+        s.Drag(Page.X, Page.Y, Page.Right - 1, 575);
+        Ink(s.Press(Key.L), 3).Drag(284, 508, 955, 392);
+        Ink(s, 1).Drag(268, 366, 380, 366);
+        Ink(s.Press(Key.P), 0);
+        var circle = Enumerable.Range(0, 91).Select(i => i / 90.0 * 2.15 * Math.PI - 2.2).Select(a => new Point(574 + (76 + a * 1.5) * Math.Cos(a), 267 + (27 + a) * Math.Sin(a))).ToList();
+        s.View.PointerMove(circle[0]);
+        s.View.PointerDown(circle[0]);
+        foreach (var p in circle) s.View.PointerMove(p);
+        s.View.PointerUp(circle[^1]);
+        s.View.PointerMove(new(800, 180));
+        Save(s, "pen", new(170, 30, 1040, 650));
+    }
+
+    private static void Palette()
+    {
+        using var s = Start();
+        s.Drag(Page.X, Page.Y, Page.Right - 1, 575);
+        s.Press(Key.A);
+        foreach (var (color, size, i) in new[] { (Theme.Inks[0].Color, 2, 0), (Theme.Inks[1].Color, 5, 1), (Theme.Inks[3].Color, 9, 2), (Color.FromRgb(0x7B, 0x2F, 0xF7), 14, 3) })
+        {
+            s.View.Annotations.Color = color;
+            s.View.Annotations.Size = size;
+            s.Drag(350 + i * 152, 525, 450 + i * 152, 400);
+        }
+        s.View.PointerMove(new(1250, 650));
+        s.View.UpdateLayout();
+        s.View.TogglePalette(true);
+        Save(s, "palette", new(310, 30, 1040, 650));
+    }
+
+    private static void Reopened()
+    {
+        var desktop = Desktop();
+        using var before = Drawn();
+        using var s = new OverlayTests.Session(shot: desktop);
+        s.View.Restore(before.View.Area!.Value, before.View.Annotations.Items);
+        s.View.PointerMove(new(850, 700));
+        Save(s, "reopen", new(170, 30, 1040, 650), new(850, 700), "Ctrl  Alt  PrtScn", new(420, 640));
+    }
+
+    private static void OneScreen()
+    {
+        PxRect right = new(1600, 0, 900, 1000), photo = new(1640, 60, 820, 560), notes = new(1700, 660, 430, 290);
+        var pixels = Fake.Draw(2500, 1000, dc =>
+        {
+            dc.DrawImage(Desktop().Pixels.ToBitmap(), Screen.ToRect());
+            dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(0x1F, 0x5C, 0x5A), Color.FromRgb(0x2C, 0x3E, 0x6B), 60), null, right.ToRect());
+            DrawPhotoWindow(dc, photo.ToRect());
+            DrawNotes(dc, notes.ToRect());
+        });
+        var shot = new ScreenShot
+        {
+            Pixels = pixels, Origin = new(0, 0), Windows = [photo, notes, Photo, Notes, Shop],
+            Monitors = [new(Screen, Screen with { Height = 952 }, Scale, true), new(right, right, Scale, false)],
+        };
+        using var s = new OverlayTests.Session(shot: shot);
+        s.View.SelectScreen(2);
+        s.View.PointerMove(new(1250, 700));
+        Save(s, "screen", new(900, 0, 1600, 1000), new(1250, 700), "Alt  2", new(1250, 921));
+    }
+
+    private static void Saved()
+    {
+        var picture = On(Desktop().Pixels, (Scaled((FrameworkElement)Toast(("Saved", "768 × 746, 2026-12-22_10-30-05.png"))), size => new(Screen.Width - size.Width, 952 - size.Height)));
+        Write(Finished(picture, new(1470, 912), Cursors.Arrow, null).Crop(new(960, 600, 640, 400)), "save");
+    }
+
+    private static void PathCopied()
+    {
+        using var s = Drawn();
+        s.View.UpdateLayout();
+        var button = s.View.Actions.Buttons[3];
+        s.View.Tips.Show(button, beside: false);
+        var at = button.TransformToAncestor(s.View).Transform(new(button.ActualWidth / 2, button.ActualHeight / 2));
+        Save(s, "path", new(460, 330, 640, 400), at, cursor: Cursors.Arrow);
+    }
+
+    private static void TrayMenu()
+    {
+        var menu = WindowTests.TrayMenu();
+        menu.Margin = new(0);
+        Scaled(menu);
+        PixelBuffer picture;
+        using (Fake.Host(menu))
+        {
+            Ui.Settle();
+            menu.Measure(new(double.PositiveInfinity, double.PositiveInfinity));
+            picture = Fake.Render(menu, (int)menu.DesiredSize.Width, (int)menu.DesiredSize.Height);
+        }
+        var at = new Rect(Screen.Width - picture.Width - 4, 966 - picture.Height, picture.Width, picture.Height);
+        var desktop = Desktop().Pixels;
+        var whole = Fake.Draw(desktop.Width, desktop.Height, dc =>
+        {
+            dc.DrawImage(desktop.ToBitmap(), desktop.Bounds.ToRect());
+            dc.PushClip(new RectangleGeometry(at, 10, 10));
+            dc.DrawImage(picture.ToBitmap(), at);
+            dc.Pop();
+        });
+        Write(Finished(whole, new(1500, 974), Cursors.Arrow, null).Crop(new(800, 500, 800, 500)), "menu");
     }
 
     private static void Colors_()
@@ -207,6 +324,33 @@ public class Showcase
         File.WriteAllBytes(Path.Combine(Folder!, "demo.gif"), writer.Finish(TimeSpan.FromSeconds(time)));
     }
 
+    private static void UndoDemo()
+    {
+        var part = new PxRect(170, 30, 1040, 650);
+        var (width, height) = (800, 500);
+        var writer = new GifWriter(width, height);
+        double time = 0;
+        using var s = Drawn();
+        var mouse = new Point(850, 700);
+        s.Press(Key.N).Click(256, 206).Click(499, 206).Press(Key.V).View.PointerMove(mouse);
+        void Show(string? keys, double seconds)
+        {
+            Ui.Settle();
+            var picture = Finished(Fake.Render(s.View, Screen.Width, Screen.Height), mouse, s.View.Cursor, keys, new(420, 640));
+            writer.Add(picture.Crop(part).Shrink(width, height), TimeSpan.FromSeconds(time));
+            time += seconds;
+        }
+        int all = s.View.Annotations.Items.Count;
+        Show(null, 1);
+        for (int i = 0; i < all; i++) { s.Press(Key.Z, ModifierKeys.Control); Show("Ctrl  Z", 0.55); }
+        Assert.AreEqual(0, s.View.Annotations.Items.Count);
+        Show(null, 0.5);
+        for (int i = 0; i < all; i++) { s.Press(Key.Y, ModifierKeys.Control); Show("Ctrl  Y", 0.55); }
+        Assert.AreEqual(all, s.View.Annotations.Items.Count);
+        Show(null, 0.8);
+        File.WriteAllBytes(Path.Combine(Folder!, "undo.gif"), writer.Finish(TimeSpan.FromSeconds(time)));
+    }
+
     private static object Toast((string Title, string Detail) message)
     {
         var toast = Darkshot.Toast.ForTest(message.Title, message.Detail);
@@ -225,18 +369,18 @@ public class Showcase
         return s;
     }
 
-    private static void Save(OverlayTests.Session s, string name, PxRect? part = null, Point? mouse = null)
+    private static void Save(OverlayTests.Session s, string name, PxRect? part = null, Point? mouse = null, string? keys = null, Point? keysAt = null, Cursor? cursor = null)
     {
         Ui.Settle();
-        var picture = Fake.Render(s.View, Screen.Width, Screen.Height);
-        if (mouse is { } at) picture = Finished(picture, at, s.View.Cursor, null);
+        var picture = Fake.Render(s.View, s.View.Shot.Pixels.Width, s.View.Shot.Pixels.Height);
+        if (mouse is { } at) picture = Finished(picture, at, cursor ?? s.View.Cursor, keys, keysAt);
         Write(part is { } p ? picture.Crop(p) : picture, name);
     }
 
     private static void Write(PixelBuffer picture, string name) => File.WriteAllBytes(Path.Combine(Folder!, name + ".png"), Output.ToPng(picture));
 
     /// <summary>Adds the mouse, which Windows draws and not Darkshot, and the keys being pressed.</summary>
-    private static PixelBuffer Finished(PixelBuffer picture, Point mouse, Cursor? cursor, string? keys) => Fake.Draw(picture.Width, picture.Height, dc =>
+    private static PixelBuffer Finished(PixelBuffer picture, Point mouse, Cursor? cursor, string? keys, Point? keysAt = null) => Fake.Draw(picture.Width, picture.Height, dc =>
     {
         dc.DrawImage(picture.ToBitmap(), picture.Bounds.ToRect());
         if (cursor == Cursors.IBeam)
@@ -255,7 +399,8 @@ public class Showcase
         else if (cursor != Cursors.None) new StampAnnotation(mouse, Stamp.Pointer, new Ink(Colors.White, 2, 1)).Draw(dc);
         if (keys == null) return;
         var label = Fake.Text(keys, 26, Colors.White, true);
-        var cap = new Rect(1305 - label.Width / 2 - 22, 906 - 58, label.Width + 44, 54);
+        var middle = keysAt ?? new Point(1305, 875);
+        var cap = new Rect(middle.X - label.Width / 2 - 22, middle.Y - 27, label.Width + 44, 54);
         dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(0xF0, 0x14, 0x16, 0x1B)), new Pen(new SolidColorBrush(Color.FromRgb(0x5A, 0x62, 0x72)), 1.5), cap, 11, 11);
         dc.DrawText(label, new(cap.X + 22, cap.Y + (cap.Height - label.Height) / 2));
     });
@@ -444,11 +589,20 @@ public class Showcase
         for (int i = 0; i < lines.Length; i++) dc.DrawText(Fake.Text(lines[i], i == 0 ? 22 : 18, Dark, i == 0), new(r.X + 24, r.Y + 58 + i * 36 + (i > 0 ? 6 : 0)));
     }
 
+    private static readonly BitmapSource Icon = Ui.Run(() => LoadIcon());
+
+    private static BitmapSource LoadIcon([CallerFilePath] string here = "")
+    {
+        var sizes = BitmapDecoder.Create(new Uri(Path.Combine(Path.GetDirectoryName(here)!, @"..\..\src\Darkshot\Assets\Darkshot.ico")), BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames;
+        return sizes.Where(f => f.PixelWidth >= 26).MinBy(f => f.PixelWidth)!;
+    }
+
     private static void DrawTaskbar(DrawingContext dc)
     {
         dc.DrawRectangle(Fill(0x17, 0x1B, 0x28, 0xE8), null, new Rect(0, 952, 1600, 48));
         Color[] apps = [Color.FromRgb(0x4C, 0x8D, 0xF6), Color.FromRgb(0xF2, 0xB1, 0x3C), Color.FromRgb(0x3F, 0xB9, 0x83), Color.FromRgb(0xE0, 0x6B, 0x8B), Color.FromRgb(0x9A, 0x7C, 0xE8)];
         for (int i = 0; i < apps.Length; i++) dc.DrawRoundedRectangle(new SolidColorBrush(apps[i]), null, new Rect(690 + i * 46, 963, 26, 26), 7, 7);
+        dc.DrawImage(Icon, new Rect(1488, 963, 26, 26));
         dc.DrawText(Fake.Text("10:30", 15, Colors.White), new(1538, 965));
     }
 

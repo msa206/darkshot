@@ -138,6 +138,20 @@ public class WindowTests
         Picture(editor, 900, 600).Save("window-reopened");
     });
 
+    /// <summary>The same as App.BuildMenu, which needs the real app around it.</summary>
+    internal static ContextMenu TrayMenu()
+    {
+        var menu = new ContextMenu { HorizontalAlignment = HorizontalAlignment.Left, Margin = new(16) };
+        foreach (var (text, keys) in new[] { ("Take a screenshot", "PrtScn"), ("Open the last screenshot again", "Ctrl + Alt + PrtScn"), ("Copy text from the screen", "Ctrl + PrtScn"), ("Pick a color", "Shift + PrtScn"), ("Ruler", "Ctrl + Shift + PrtScn"), ("Record a GIF", "Win + Shift + G") })
+            menu.Items.Add(new MenuItem { Header = text, InputGestureText = keys });
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = "Open screenshots folder" });
+        menu.Items.Add(new MenuItem { Header = "Settings" });
+        menu.Items.Add(new Separator());
+        menu.Items.Add(new MenuItem { Header = "Quit" });
+        return menu;
+    }
+
     [TestMethod]
     public void Messages_and_menu_to_look_at() => Ui.Run(() =>
     {
@@ -161,14 +175,7 @@ public class WindowTests
             if (started) bar.Update(TimeSpan.FromSeconds(67.8), 12_345_678);
             column.Children.Add(new FloatingPanel { Margin = new(14), Padding = new(6), Child = bar, HorizontalAlignment = HorizontalAlignment.Right });
         }
-        var menu = new ContextMenu { HorizontalAlignment = HorizontalAlignment.Left, Margin = new(16) };
-        foreach (var (text, keys) in new[] { ("Take a screenshot", "PrtScn"), ("Open the last screenshot again", "Ctrl + Alt + PrtScn"), ("Copy text from the screen", "Ctrl + PrtScn"), ("Pick a color", "Shift + PrtScn"), ("Ruler", "Ctrl + Shift + PrtScn"), ("Record a GIF", "Win + Shift + G") })
-            menu.Items.Add(new MenuItem { Header = text, InputGestureText = keys });
-        menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Open screenshots folder" });
-        menu.Items.Add(new MenuItem { Header = "Settings" });
-        menu.Items.Add(new Separator());
-        menu.Items.Add(new MenuItem { Header = "Quit" });
+        var menu = TrayMenu();
         var all = new StackPanel { Children = { column } };
         using (Fake.Host(all)) { Ui.Settle(); all.Measure(new Size(460, 2000)); Fake.Render(all, 460, (int)all.DesiredSize.Height).Save("window-messages"); }
         using (Fake.Host(menu)) { Ui.Settle(); menu.Measure(new Size(400, 600)); Fake.Render(menu, 330, (int)menu.DesiredSize.Height).Save("window-menu"); }
